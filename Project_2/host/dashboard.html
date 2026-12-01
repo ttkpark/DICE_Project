@@ -77,6 +77,7 @@
   <button id="btnConnect" class="primary">보드 연결</button>
   <label><button id="btnReplay" type="button">로그 재생</button><input id="fileReplay" type="file" accept=".txt,.log" hidden></label>
   <button id="btnSave">로그 저장</button>
+  <button id="btnRot">180° 회전</button>
 </header>
 <main>
   <div class="col">
@@ -155,7 +156,15 @@ const rawLog = [];
 const $ = id => document.getElementById(id);
 
 // ---------------- 화면 ----------------
-const CS = 92, OX = 30, OY = 60, PADX = OX + 5 * CS + 40, PADW = 3 * CS - 10;
+const CS = 92, OY = 60, PADW = 3 * CS - 10;
+// 180도 회전 보기: 카메라 맞은편에 앉은 사람 기준. 칸 0 이 오른쪽 아래, 확인대가 왼쪽.
+let ROT = true;
+try { ROT = localStorage.getItem("cargoRot") !== "0"; } catch (e) {}
+let OX, PADX;
+function layout() { OX = ROT ? 30 + PADW + 40 : 30; PADX = ROT ? 30 : OX + 5 * CS + 40; }
+layout();
+const colX = c => OX + (ROT ? 4 - c : c) * CS;   // 칸 왼쪽 위 모서리 (분수 열도 됨)
+const rowY = r => OY + (ROT ? 4 - r : r) * CS;
 function svg(tag, attrs, parent) {
   const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
   for (const k in attrs) e.setAttribute(k, attrs[k]);
@@ -169,7 +178,7 @@ function cellsOf(map, ch) {
 }
 function centroid(cells) {
   const r = cells.reduce((s, c) => s + c[0], 0) / cells.length, c = cells.reduce((s, c) => s + c[1], 0) / cells.length;
-  return [OX + (c + .5) * CS, OY + (r + .5) * CS];
+  return [colX(c) + .5 * CS, rowY(r) + .5 * CS];
 }
 function drawFloor() {
   const f = $("floor");
@@ -183,12 +192,12 @@ function drawFloor() {
   tp.textContent = "픽업·하차 확인대";
   for (let i = 0; i < 25; i++) {
     const r = Math.floor(i / 5), c = i % 5;
-    svg("rect", { x: OX + c * CS + 2, y: OY + r * CS + 2, width: CS - 4, height: CS - 4, rx: 8, fill: "var(--cell)" }, f);
-    const n = svg("text", { x: OX + c * CS + 8, y: OY + r * CS + 20, "font-size": 12, fill: "var(--muted)" }, f);
+    svg("rect", { x: colX(c) + 2, y: rowY(r) + 2, width: CS - 4, height: CS - 4, rx: 8, fill: "var(--cell)" }, f);
+    const n = svg("text", { x: colX(c) + 8, y: rowY(r) + 20, "font-size": 12, fill: "var(--muted)" }, f);
     n.textContent = i;
   }
   // 하차 문
-  const dx = DOOR === "right" ? OX + 5 * CS + 6 : OX - 14;
+  const dx = (DOOR === "right") !== ROT ? OX + 5 * CS + 6 : OX - 14;
   svg("rect", { x: dx, y: OY, width: 8, height: 5 * CS, rx: 4, fill: "var(--accent)", opacity: .7 }, f);
   for (let r = 0; r < 5; r++) {   // 출입 방향 표시
     const ax = svg("text", { x: dx + 4, y: OY + (r + .5) * CS + 6, "text-anchor": "middle", "font-size": 18,
@@ -204,7 +213,7 @@ function drawFloor() {
     if (!cells.length) continue;
     const unver = st.P[NAMES.indexOf(n)] === "U";
     for (const [r, c] of cells)
-      svg("rect", { x: OX + c * CS + 4, y: OY + r * CS + 4, width: CS - 8, height: CS - 8, rx: 10,
+      svg("rect", { x: colX(c) + 4, y: rowY(r) + 4, width: CS - 8, height: CS - 8, rx: 10,
                     fill: COLOR(n), opacity: unver ? .35 : .92 }, f);
     const [cx, cy] = centroid(cells);   // 오목한 모양(ㄱ)은 무게중심이 밖일 수 있어 가장 가까운 자기 칸에 글자
     const near = cells.map(cl => centroid([cl])).sort((a, b) =>
@@ -215,7 +224,7 @@ function drawFloor() {
   for (const ch of recs) {
     const n = ch.toUpperCase();
     for (const [r, c] of cellsOf(st.R, ch))
-      svg("rect", { x: OX + c * CS + 7, y: OY + r * CS + 7, width: CS - 14, height: CS - 14, rx: 10,
+      svg("rect", { x: colX(c) + 7, y: rowY(r) + 7, width: CS - 14, height: CS - 14, rx: 10,
                     fill: COLOR(n), "fill-opacity": .15, stroke: COLOR(n), "stroke-width": 4, "stroke-dasharray": "10 7" }, f);
   }
   for (const ch of recs) {
@@ -232,7 +241,7 @@ function drawFloor() {
   }
   for (const ch of recs) {
     const n = ch.toUpperCase(), [r, c] = cellsOf(st.R, ch)[0];
-    const l = svg("text", { x: OX + c * CS + 12, y: OY + (r + 1) * CS - 14, "font-size": 17, "font-weight": 800,
+    const l = svg("text", { x: colX(c) + 12, y: rowY(r) + CS - 14, "font-size": 17, "font-weight": 800,
                             fill: COLOR(n), stroke: "var(--panel)", "stroke-width": 4, "paint-order": "stroke" }, f);
     l.textContent = ch === n ? `${n} 추천` : `${n} 이동`;
   }
@@ -354,31 +363,74 @@ function handle(line) {
 }
 
 // ---------------- Web Serial ----------------
+// 수신 버퍼를 크게 잡고(기본 255 B 는 한 프레임보다 작아 Buffer overrun 이 남),
+// 읽기 오류는 리더만 다시 잡아 이어 읽고, 끊기면 포트를 닫아 다시 연결할 수 있게 한다.
+let port = null, reader = null, wantOpen = false;
+function setConn(on, text) {
+  $("cdot").classList.toggle("on", on);
+  $("cstat").textContent = text;
+  $("btnConnect").textContent = on ? "연결 끊기" : "보드 연결";
+}
+async function closePort() {
+  wantOpen = false;
+  try { if (reader) await reader.cancel(); } catch (e) {}
+  try { if (port) await port.close(); } catch (e) {}
+  port = null;
+  setConn(false, "연결 안 됨");
+}
+async function readLoop() {
+  const dec = new TextDecoder();
+  let buf = "", errors = 0;
+  while (wantOpen && port && port.readable) {
+    reader = port.readable.getReader();
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        const lines = buf.split("\n");
+        buf = lines.pop();
+        if (buf.length > 4096) buf = "";          // 줄 끝 없이 쌓이면 버림
+        lines.forEach(handle);
+      }
+    } catch (e) {
+      // BufferOverrun, framing 같은 오류는 치명적이지 않다: 리더를 새로 잡고 계속 읽는다
+      errors++;
+      buf = "";
+      if (errors <= 3 || errors % 50 === 0) addLog(`수신 오류(${e.name}) - 이어서 읽음`, "");
+    } finally {
+      try { reader.releaseLock(); } catch (e) {}
+      reader = null;
+    }
+  }
+  if (wantOpen) { addLog("연결 끊김 (케이블 확인)", "err"); await closePort(); }
+}
+async function openPort(pt) {
+  if (port) await closePort();
+  try {
+    await pt.open({ baudRate: 115200, bufferSize: 1 << 16 });
+  } catch (e) {
+    // 지난번에 안 닫힌 채 남은 경우: 닫고 한 번 더
+    try { await pt.close(); } catch (e2) {}
+    await pt.open({ baudRate: 115200, bufferSize: 1 << 16 });
+  }
+  port = pt;
+  wantOpen = true;
+  setConn(true, "연결됨 115200");
+  addLog("보드 연결", "ok");
+  readLoop();
+}
 async function connect() {
   if (!("serial" in navigator)) { alert("Chrome 또는 Edge 에서 열어 주세요 (Web Serial)."); return; }
-  const port = await navigator.serial.requestPort();
-  await port.open({ baudRate: 115200 });
-  $("cdot").classList.add("on");
-  $("cstat").textContent = "연결됨 115200";
-  $("btnConnect").disabled = true;
-  addLog("보드 연결", "ok");
-  const reader = port.readable.pipeThrough(new TextDecoderStream()).getReader();
-  let buf = "";
-  try {
-    for (;;) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buf += value;
-      const lines = buf.split("\n");
-      buf = lines.pop();
-      lines.forEach(handle);
-    }
-  } catch (e) {
-    addLog("연결 끊김: " + e.message, "err");
-  }
-  $("cdot").classList.remove("on");
-  $("cstat").textContent = "연결 끊김";
-  $("btnConnect").disabled = false;
+  if (port) { await closePort(); addLog("연결 끊음", ""); return; }
+  await openPort(await navigator.serial.requestPort());
+}
+if ("serial" in navigator) {
+  // 전에 허용한 포트가 있으면 열자마자 자동 연결, 케이블을 뺐다 꽂아도 다시 연결
+  navigator.serial.getPorts().then(ps => { if (ps.length === 1) openPort(ps[0]).catch(() => {}); });
+  navigator.serial.addEventListener("connect", e => { if (!port) openPort(e.target).catch(() => {}); });
+  navigator.serial.addEventListener("disconnect", e => { if (e.target === port) closePort(); });
+  window.addEventListener("pagehide", () => { closePort(); });
 }
 
 // 로그 재생: M 줄마다 한 프레임, 0.35 초 간격
@@ -399,6 +451,12 @@ async function replay(text) {
 $("btnConnect").onclick = () => connect().catch(e => addLog("연결 실패: " + e.message, "err"));
 $("btnReplay").onclick = () => $("fileReplay").click();
 $("fileReplay").onchange = async e => { const f = e.target.files[0]; if (f) replay(await f.text()); };
+$("btnRot").onclick = () => {
+  ROT = !ROT;
+  try { localStorage.setItem("cargoRot", ROT ? "1" : "0"); } catch (e) {}
+  layout();
+  render();
+};
 $("btnSave").onclick = () => {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([rawLog.join("\n") + "\n"], { type: "text/plain" }));

@@ -436,6 +436,66 @@ def run_scenario():
     return w, steps_move
 
 
+def run_pickup_late():
+    """배송 도중 픽업: C, X 를 내린 뒤 P 를 싣고 나머지(A -> P -> B)를 배송."""
+    w = World()
+    deliv = [0] * NP
+    for p in ORDER0:                              # 추천대로 4개 적재
+        w.pad.append(p)
+        w.tick()
+        mv, r, q, qr = search(dict(w.on), ORDER0, deliv, p)
+        if q is not None:
+            w.on[q] = qr
+        place_pkg(w, p, r)
+        w.tick()
+    d = w.tick(1, key2=True)
+    expect("G" in d["E"], f"[늦은 픽업] 출발 {d['E']}")
+    for name in "CX":                             # 1차 목적지: C, X 인계
+        p = NAMES.index(name)
+        w.on.pop(p)
+        w.pad.append(p)
+        w.tick()
+        d = w.tick(1, key1=True)
+        w.pad.remove(p)
+        deliv[p] = 1
+        expect(f"D{name}" in d["E"], f"[늦은 픽업] {name} 인계 {d['E']}")
+    d = w.tick()
+    expect(d["S"][:4] == "DA24", f"[늦은 픽업] 2건 인계 뒤 {d['S']}")
+    d = w.tick(1, key2=True)                      # 픽업 모드
+    expect("QP" in d["E"] and d["S"][0] == "Q" and d["O"] == "CXAPB" and d["S"][3] == "5",
+           f"[늦은 픽업] 픽업 모드 {d['S']} {d['O']} {d['E']}")
+    order = [NAMES.index(c) for c in d["O"]]
+    w.pad.append(P)
+    d = w.tick()
+    res = search(dict(w.on), order, deliv, P)
+    expect(res is not None, "[늦은 픽업] oracle 해 없음")
+    mv, r, q, qr = res
+    exp_r = grid([("P", r)] + ([(NAMES[q].lower(), qr)] if q is not None else [])) + str(mv)
+    expect(d["P"][P] == "K" and d["R"] == exp_r, f"[늦은 픽업] 추천 {d['R']} != {exp_r}")
+    w.pad.remove(P)                               # 집어 든 동안 추천 유지
+    d = w.tick(3)
+    expect(d["P"][P] == "T" and d["R"] == exp_r, f"[늦은 픽업] 옮기는 중 {d['P']} {d['R']}")
+    if q is not None:
+        w.on[q] = qr
+    place_pkg(w, P, r)
+    d = w.tick()
+    expect("LP" in d["E"] and d["S"][:2] == "DA" and d["S"][4] == "1", f"[늦은 픽업] 적재 후 {d['S']} {d['E']}")
+    expect(w.b.hex[5:] == [16, 4, 0], f"[늦은 픽업] 진행률 2/5 = 40% {w.b.hex}")
+    for name in "APB":                            # 2차 목적지 이후: A -> P -> B
+        p = NAMES.index(name)
+        w.on.pop(p)
+        w.pad.append(p)
+        d = w.tick()
+        expect(d["P"][p] == "H" and d["S"][4] == "1", f"[늦은 픽업] {name} 하차 {d['P']} {d['S']}")
+        d = w.tick(1, key1=True)
+        w.pad.remove(p)
+        deliv[p] = 1
+        expect(f"D{name}" in d["E"], f"[늦은 픽업] {name} 인계 {d['E']}")
+    expect("F" in d["E"] and d["S"][2:4] == "55", f"[늦은 픽업] 종료 {d['S']} {d['E']}")
+    print(f"늦은 픽업 시나리오: P 추천 {exp_r[:25]} 이동 {mv}개")
+    return w
+
+
 def run_recognition():
     """모든 화물을 모든 위치·회전에 하나씩 놓고(좌표 +-8 px 흔들림) 지도가 그 칸과 같은지."""
     rnd = random.Random(3)
@@ -456,6 +516,9 @@ def run_recognition():
 
 if __name__ == "__main__":
     run_recognition()
+    w2 = run_pickup_late()
+    (HERE / "build").mkdir(exist_ok=True)
+    (HERE.parent / "host" / "demo_pickup_log.txt").write_text("".join(f[3] for f in w2.frames), encoding="utf-8")
     w, steps_move = run_scenario()
     _W = w
     out = HERE / "build"
