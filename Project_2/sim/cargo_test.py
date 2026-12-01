@@ -496,6 +496,73 @@ def run_pickup_late():
     return w
 
 
+def rec_from(p, rows):
+    """그림(5줄)에서 화물 p 글자가 차지한 칸과 같은 배치 기록."""
+    m = sum(1 << i for i, ch in enumerate("".join(rows)) if ch == NAMES[p])
+    return next(r for r in recs(p) if r["mask"] == m)
+
+
+DEMO_LAYOUT = ["B.XXX",
+               "B.XCC",
+               "BBXCC",
+               ".AAA.",
+               "....."]
+
+
+def run_demo_smart_pickup():
+    """시연: C 를 내린 자리에 P 가 딱 들어가지만 그러면 다음 배송 X 를 못 꺼낸다.
+    RISC-V 가 X 를 옮기고 P 를 넣는 재배치를 찾는다. 픽업은 버튼 없이 P 를 확인대에 올리면 시작."""
+    w = World()
+    deliv = [0] * NP
+    w.on = {p: rec_from(p, DEMO_LAYOUT) for p in ORDER0}
+    d = w.tick()
+    expect(d["M"] == "".join(DEMO_LAYOUT) and d["S"][4] == "1", f"[시연] 적재 {d['M']} {d['S']}")
+    d = w.tick(1, key2=True)
+    expect("G" in d["E"], f"[시연] 출발 {d['E']}")
+    w.on.pop(C)
+    w.pad.append(C)
+    w.tick()
+    d = w.tick(1, key1=True)
+    w.pad.remove(C)
+    deliv[C] = 1
+    expect("DC" in d["E"], f"[시연] C 인계 {d['E']}")
+    w.tick()
+    w.pad.append(P)                               # KEY2 없이 P 를 올림 -> 자동 픽업
+    d = w.tick()
+    expect("QP" in d["E"] and d["O"] == "CXPAB", f"[시연] 자동 픽업 {d['E']} {d['O']}")
+    order = [NAMES.index(c) for c in d["O"]]
+    mv, r, q, qr = search(dict(w.on), order, deliv, P)
+    exp_r = grid([("P", r), (NAMES[q].lower(), qr)]) + "1"
+    expect(mv == 1 and q == X, f"[시연] oracle 이 X 1개 이동이 아님: {mv} {q}")
+    expect(d["P"][P] == "K" and d["R"] == exp_r, f"[시연] 추천 {d['R']} != {exp_r}")
+    v = d["V"].split()
+    expect(v[2] == "1" and v[3] == "0", f"[시연] 공간만 1개 막힘 -> 추천 0개 여야 함: {d['V']}")
+    d = w.tick(1, key2=True)                      # 바로 한 번 더 눌러도 취소되지 않음
+    expect(d["S"][0] == "Q" and not any(e_.startswith("C") for e_ in d["E"]), f"[시연] 두 번 눌림 {d['S']} {d['E']}")
+    w.pad.remove(P)
+    d = w.tick(3)
+    expect(d["P"][P] == "T" and d["R"] == exp_r, f"[시연] 옮기는 중 {d['P']} {d['R']}")
+    w.on[X] = qr                                  # X 를 먼저 옮김
+    d = w.tick()
+    expect(d["R"] == grid([("P", r)]) + "0", f"[시연] X 옮긴 뒤 추천 {d['R']}")
+    place_pkg(w, P, r)
+    d = w.tick()
+    expect("LP" in d["E"] and d["S"][:2] == "DX" and d["S"][4] == "1", f"[시연] P 적재 {d['S']} {d['E']}")
+    for name in "XPAB":
+        p = NAMES.index(name)
+        w.on.pop(p)
+        w.pad.append(p)
+        d = w.tick()
+        expect(d["P"][p] == "H", f"[시연] {name} 하차 {d['P']}")
+        d = w.tick(1, key1=True)
+        w.pad.remove(p)
+        deliv[p] = 1
+    expect("F" in d["E"] and d["S"][2:4] == "55", f"[시연] 종료 {d['S']} {d['E']}")
+    g = exp_r[:25]
+    print("시연 시나리오(재배치 픽업) 추천:\n" + "\n".join("    " + g[i:i + 5] for i in range(0, 25, 5)))
+    return w
+
+
 def run_recognition():
     """모든 화물을 모든 위치·회전에 하나씩 놓고(좌표 +-8 px 흔들림) 지도가 그 칸과 같은지."""
     rnd = random.Random(3)
@@ -516,6 +583,8 @@ def run_recognition():
 
 if __name__ == "__main__":
     run_recognition()
+    w3 = run_demo_smart_pickup()
+    (HERE.parent / "host" / "demo_smart_pickup_log.txt").write_text("".join(f[3] for f in w3.frames), encoding="utf-8")
     w2 = run_pickup_late()
     (HERE / "build").mkdir(exist_ok=True)
     (HERE.parent / "host" / "demo_pickup_log.txt").write_text("".join(f[3] for f in w2.frames), encoding="utf-8")
