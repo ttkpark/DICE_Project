@@ -321,11 +321,15 @@ def run_scenario():
         mv, r, q, qr = res
         exp_r = grid([(NAMES[p], r)] + ([(NAMES[q].lower(), qr)] if q is not None else [])) + str(mv)
         expect(d["R"] == exp_r, f"{NAMES[p]} 추천 {d['R']} != oracle {exp_r}")
+        w.pad.remove(p)                       # 집어 든 동안에도 추천이 유지되어야 함
+        d = w.tick(3)
+        expect(d["P"][p] == "T" and d["R"] == exp_r, f"{NAMES[p]} 옮기는 중 P={d['P']} R={d['R']}")
         if q is not None:
             w.on[q] = qr
         place_pkg(w, p, r)
         d = w.tick()
         expect(d["P"][p] == "O" and d["S"][4] == "1", f"{NAMES[p]} 적재 후 {d['P']} S={d['S']}")
+        expect(d["R"].endswith("-"), f"{NAMES[p]} 놓은 뒤 추천이 남음 {d['R']}")
     expect(valid_layout(w.on, ORDER0, deliv), "추천만 따른 적재가 규칙 위반")
     log.append("---- 추천대로 4개 적재 완료 ----\n")
 
@@ -365,7 +369,9 @@ def run_scenario():
     # 3) 실시간 재계획: 태그 가림 -> U, 하차로 보지 않음
     w.hidden.add(B)
     d = w.tick(3)
-    expect(d["P"][B] == "U" and "B" in d["M"], f"가림 처리 P={d['P']} M={d['M']}")
+    expect(d["P"][B] == "O" and "B" in d["M"], f"잠깐 가림은 그대로 P={d['P']} M={d['M']}")
+    d = w.tick(G.U_FRAMES)
+    expect(d["P"][B] == "U" and "B" in d["M"], f"오래 가림 P={d['P']} M={d['M']}")
     w.hidden.clear()
     d = w.tick()
     expect(d["P"][B] == "O", "가림 해제")

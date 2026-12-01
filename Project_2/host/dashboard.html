@@ -51,7 +51,7 @@
   .sw { display: inline-block; width: 26px; height: 26px; border-radius: 6px; color: #fff; text-align: center;
         line-height: 26px; font-weight: 800; }
   .badge { padding: 2px 8px; border-radius: 6px; font-size: 13px; font-weight: 600; background: var(--cell); }
-  .b-O, .b-D { color: var(--ok); } .b-U, .b-K, .b-H, .b-Q { color: var(--warn); } .b-W, .b-Z { color: var(--err); }
+  .b-O, .b-D { color: var(--ok); } .b-U, .b-K, .b-T, .b-H, .b-Q { color: var(--warn); } .b-W, .b-Z { color: var(--err); }
   .b-D { text-decoration: none; }
   .cur td { background: color-mix(in srgb, var(--accent) 10%, transparent); }
   .stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
@@ -134,7 +134,7 @@ const DOOR = "right";
 const NAMES = "CXABP";
 const COLOR = n => getComputedStyle(document.documentElement).getPropertyValue("--c" + n).trim();
 const STATE = {
-  N: "미적재", O: "적재됨", U: "미확인(가림)", K: "확인대 식별", H: "인계 대기", D: "배송 완료",
+  N: "미적재", O: "적재됨", U: "미확인(가림)", K: "확인대 식별", T: "옮기는 중", H: "인계 대기", D: "배송 완료",
   W: "오하차", Q: "픽업 대기", Z: "놓을 곳 없음", "-": "해당 없음"
 };
 const MODE = { L: "적재", D: "배송", Q: "픽업", F: "종료" };
@@ -190,8 +190,13 @@ function drawFloor() {
   // 하차 문
   const dx = DOOR === "right" ? OX + 5 * CS + 6 : OX - 14;
   svg("rect", { x: dx, y: OY, width: 8, height: 5 * CS, rx: 4, fill: "var(--accent)", opacity: .7 }, f);
+  for (let r = 0; r < 5; r++) {   // 출입 방향 표시
+    const ax = svg("text", { x: dx + 4, y: OY + (r + .5) * CS + 6, "text-anchor": "middle", "font-size": 18,
+                             "font-weight": 800, fill: "var(--accent)", stroke: "var(--panel)", "stroke-width": 4, "paint-order": "stroke" }, f);
+    ax.textContent = "⇄";
+  }
   const dt = svg("text", { x: dx - 2, y: OY + 5 * CS + 26, "font-size": 14, fill: "var(--accent)", "font-weight": 700 }, f);
-  dt.textContent = "하차 문";
+  dt.textContent = "화물 출입구";
   // 순서: 실제 칸 채우기 -> 추천 점선 -> 이동 화살표 -> 실제 글자 -> 추천 글자
   const letters = [];
   for (const n of NAMES) {
@@ -265,7 +270,7 @@ function render() {
     $("sOk").style.color = ok === "1" ? "var(--ok)" : "var(--err)";
     // 안내 문구
     const b = $("banner");
-    const P = st.P, pend = NAMES.split("").find((x, i) => P[i] === "K");
+    const P = st.P, pend = NAMES.split("").find((x, i) => P[i] === "K" || P[i] === "T");
     const mv = st.R[25];
     let msg, cls = "ok";
     const wrong = NAMES.split("").find((x, i) => P[i] === "W");

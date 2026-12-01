@@ -20,6 +20,7 @@ import rv32i_assembler as asm  # noqa: E402
 N = 5                     # 화물칸 5x5, 칸 번호 = 열 + 5*행 (행 0 = 화면 위)
 DOOR = "right"            # 하차 문 방향: "right" = 확인대 쪽(바닥 PDF), "left" = 반대쪽
 K_DEBOUNCE = 2            # 같은 위치가 K 프레임 연속일 때 확정
+U_FRAMES = 25             # 실린 화물의 태그가 이만큼(약 5초) 연속으로 안 보여야 "미확인" 표시
 # HuskyLens 화면 좌표(320x240) 보정값. 카메라 설치 후 대시보드 T 줄(태그 원좌표)을 보고 고친다.
 XB = [52, 80, 109, 138, 167, 196]   # 화물칸 열 경계 x (12-01 실측: 칸0 (63,52) 칸4 (175,41) 칸20 (69,168) 칸24 (188,156), 한 칸 약 29 px)
 XPAD = 285                        # 확인대 오른쪽 끝 x (196 + 3칸, 계산값)
@@ -169,7 +170,7 @@ for name, n in [("OBS", NP), ("CAND", NP), ("CNT", NP), ("CONF", NP), ("PLACE", 
                 ("TP", 1), ("TI", 1), ("BOARDOK", 1), ("NPEND", 1), ("RREC", 1), ("RQ", 1), ("RQREC", 1),
                 ("RMV", 1), ("CANDS", 1), ("BEST", 1), ("BS", 1), ("BO", 1), ("DCOUNT", 1),
                 ("CYC0", 1), ("CYC1", 1), ("ERR", 1), ("WAITF", 1), ("OCCWO", 1), ("OCC2", 1),
-                ("MAPBUF", 25), ("EVN", 1), ("EVBUF", 16)]:
+                ("MISS", NP), ("HOLD", 1), ("MAPBUF", 25), ("EVN", 1), ("EVBUF", 16)]:
     M.alloc(name, n)
 STATE1 = M.top
 assert M.top < 0x600, hex(M.top)
@@ -884,8 +885,19 @@ for p in range(NP):
     beq("x1", "x0", noboard)
     lw("x1", "CONF", off=o)
     li("x3", ord("O"))
-    bne("x1", "x0", done)
-    li("x3", ord("U"))             # 칸 위였는데 태그가 안 보임 (가림)
+    miss, setu = L("stmi"), L("stu")
+    beq("x1", "x0", miss)
+    sw("x0", "MISS", off=o)
+    j(done)
+    lab(miss)                      # 태그가 안 보임: 잠깐 가린 것은 그대로 O, 오래 안 보이면 U
+    lw("x2", "MISS", off=o)
+    li("x4", U_FRAMES)
+    bge("x2", "x4", setu, "x5")
+    e("addi x2,x2,1")
+    sw("x2", "MISS", off=o)
+    j(done)
+    lab(setu)
+    li("x3", ord("U"))
     j(done)
     lab(noboard)
     if p == PI:
@@ -897,6 +909,30 @@ for p in range(NP):
         li("x3", ord("N"))
     lab(done)
     sw("x3", "STATE", off=o)
+
+com("추천 유지: 확인대에서 집어 든 화물(T)은 칸에 놓을 때까지 계속 추천 대상")
+hd, hno, hkeep = L("hd"), L("hno"), L("hk")
+lw("x1", "NPEND")
+blt("x1", "x0", hno, "x2")
+e("addi x2,x1,1")
+sw("x2", "HOLD")                  # 화물 번호*4 + 1, 0 = 없음
+j(hd)
+lab(hno)
+lw("x2", "HOLD")
+beq("x2", "x0", hd)
+e("addi x2,x2,-1")
+lw("x3", "STATE", "x2")
+li("x4", ord("N"))
+beq("x3", "x4", hkeep)
+li("x4", ord("Q"))
+beq("x3", "x4", hkeep)
+sw("x0", "HOLD")                  # 놓였거나 대상이 아니게 됨
+j(hd)
+lab(hkeep)
+sw("x2", "NPEND")
+li("x4", ord("T"))
+sw("x4", "STATE", "x2")
+lab(hd)
 
 com("---- 6) 적재 위치 탐색 (테트리스 + 하차 순서 + 최소 이동) ----")
 for k, v in [("RREC", 0), ("RQ", -1), ("RQREC", 0), ("RMV", -1), ("CANDS", 0), ("BS", -1), ("BO", -1)]:
@@ -1099,7 +1135,7 @@ for p in range(NP):
     event("Z", "x4")
     j(nw)
     lab(s2)
-    for ch in "KHQ":
+    for ch in "KHQT":
         s = L("wt")
         li("x3", ord(ch))
         bne("x1", "x3", s)
