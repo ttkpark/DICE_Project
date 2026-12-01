@@ -1,0 +1,13 @@
+sim/build/
+fpga/db/
+fpga/incremental_db/
+fpga/*.rpt
+fpga/*.summary
+fpga/*.smsg
+fpga/*.done
+fpga/*.jdi
+fpga/*.pin
+fpga/*.pof
+fpga/*.qws
+fpga/build_compile.log
+__pycache__/

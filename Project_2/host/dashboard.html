@@ -1,0 +1,408 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CARGO FIT 대시보드</title>
+<style>
+  :root {
+    --bg: #f4f5f7; --panel: #ffffff; --ink: #1c2230; --muted: #6b7385; --line: #d9dde5;
+    --ok: #1f9d55; --warn: #d98a00; --err: #d93636; --accent: #2f6fde;
+    --cC: #e8743b; --cX: #2f6fde; --cA: #19a979; --cB: #945ecf; --cP: #d6457b;
+    --cell: #eef0f4; --pad: #fff7e6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #12151c; --panel: #1b2029; --ink: #e8ebf1; --muted: #8c94a6; --line: #2c3340;
+      --cell: #232a35; --pad: #2b2618;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 15px/1.45 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif; }
+  header { display: flex; align-items: center; gap: 16px; padding: 12px 20px; background: var(--panel);
+           border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+  header h1 { margin: 0; font-size: 22px; letter-spacing: .5px; }
+  header .slogan { color: var(--muted); font-size: 13px; }
+  header .sp { flex: 1; }
+  button { font: inherit; padding: 7px 14px; border-radius: 8px; border: 1px solid var(--line);
+           background: var(--panel); color: var(--ink); cursor: pointer; }
+  button.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; background: var(--muted); margin-right: 6px; }
+  .dot.on { background: var(--ok); }
+  main { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(320px, 1fr); gap: 16px; padding: 16px 20px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; padding: 12px 16px; } }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; }
+  .card h2 { margin: 0 0 10px; font-size: 14px; color: var(--muted); font-weight: 600; letter-spacing: .3px; }
+  .col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+  #floor { width: 100%; height: auto; display: block; }
+  .banner { font-size: 20px; font-weight: 700; padding: 12px 14px; border-radius: 10px; background: var(--cell); }
+  .banner.err { background: color-mix(in srgb, var(--err) 18%, var(--panel)); color: var(--err); }
+  .banner.ok { background: color-mix(in srgb, var(--ok) 15%, var(--panel)); }
+  .banner.wait { background: color-mix(in srgb, var(--warn) 18%, var(--panel)); }
+  .row { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  .chip { padding: 4px 10px; border-radius: 999px; background: var(--cell); font-weight: 600; font-size: 13px; }
+  .big { font-size: 34px; font-weight: 800; }
+  .bar { height: 14px; background: var(--cell); border-radius: 7px; overflow: hidden; flex: 1; min-width: 120px; }
+  .bar > div { height: 100%; background: var(--ok); width: 0; transition: width .4s; }
+  table { width: 100%; border-collapse: collapse; }
+  td { padding: 6px 4px; border-bottom: 1px solid var(--line); }
+  .sw { display: inline-block; width: 26px; height: 26px; border-radius: 6px; color: #fff; text-align: center;
+        line-height: 26px; font-weight: 800; }
+  .badge { padding: 2px 8px; border-radius: 6px; font-size: 13px; font-weight: 600; background: var(--cell); }
+  .b-O, .b-D { color: var(--ok); } .b-U, .b-K, .b-H, .b-Q { color: var(--warn); } .b-W, .b-Z { color: var(--err); }
+  .b-D { text-decoration: none; }
+  .cur td { background: color-mix(in srgb, var(--accent) 10%, transparent); }
+  .stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .stat { background: var(--cell); border-radius: 10px; padding: 8px 10px; }
+  .stat .v { font-size: 22px; font-weight: 800; }
+  .stat .k { font-size: 12px; color: var(--muted); }
+  #log { height: 210px; overflow: auto; font-size: 13px; }
+  #log div { padding: 3px 0; border-bottom: 1px dashed var(--line); }
+  #log .t { color: var(--muted); margin-right: 8px; font-variant-numeric: tabular-nums; }
+  #log .err { color: var(--err); font-weight: 600; } #log .ok { color: var(--ok); font-weight: 600; }
+  #raw { height: 120px; overflow: auto; font: 12px/1.35 ui-monospace, Consolas, monospace; white-space: pre; color: var(--muted); }
+  details summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+  #tags { width: 100%; max-width: 320px; background: var(--cell); border-radius: 8px; }
+  .hint { color: var(--muted); font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>CARGO FIT</h1>
+  <span class="slogan">Pack Smart. Deliver Right. · RISC-V on DE2 + HuskyLens</span>
+  <span class="sp"></span>
+  <span><span id="cdot" class="dot"></span><span id="cstat">연결 안 됨</span></span>
+  <button id="btnConnect" class="primary">보드 연결</button>
+  <label><button id="btnReplay" type="button">로그 재생</button><input id="fileReplay" type="file" accept=".txt,.log" hidden></label>
+  <button id="btnSave">로그 저장</button>
+</header>
+<main>
+  <div class="col">
+    <div class="card">
+      <h2>화물칸 5 × 5 (한 칸 30 mm) · 확인대 — 실제 위치와 추천 위치</h2>
+      <svg id="floor" viewBox="0 0 860 560" role="img" aria-label="화물칸 지도"></svg>
+      <div class="row hint">
+        <span>채운 칸 = 실제 위치(HuskyLens)</span><span>점선 = RISC-V 추천</span><span>화살표 = 먼저 옮길 화물</span>
+      </div>
+    </div>
+    <div class="card">
+      <h2>이벤트</h2>
+      <div id="log"></div>
+    </div>
+  </div>
+  <div class="col">
+    <div class="card">
+      <div id="banner" class="banner">보드를 연결하세요</div>
+    </div>
+    <div class="card">
+      <h2>배송 상태</h2>
+      <div class="row" style="margin-bottom:10px">
+        <span class="chip" id="mode">-</span>
+        <span id="tlabel">현재 배송</span><span class="big" id="target">-</span>
+        <span class="sp" style="flex:1"></span>
+        <span id="pct" class="big">0%</span>
+      </div>
+      <div class="row"><div class="bar"><div id="pbar"></div></div><span id="pcount" class="hint">0 / 0</span></div>
+      <table id="pkgs" style="margin-top:10px"></table>
+    </div>
+    <div class="card">
+      <h2>RISC-V 판단</h2>
+      <div class="stats">
+        <div class="stat"><div class="v" id="sOk">-</div><div class="k">순차 하차 검사</div></div>
+        <div class="stat"><div class="v" id="sMv">-</div><div class="k">추천 이동 화물 수</div></div>
+        <div class="stat"><div class="v" id="sCand">-</div><div class="k">탐색 후보 배치</div></div>
+        <div class="stat"><div class="v" id="sTime">-</div><div class="k">판단 시간 (50 MHz)</div></div>
+        <div class="stat" style="grid-column: span 2"><div class="v" id="sCmp">-</div>
+          <div class="k">하차 때 막히는 화물 수: 공간만 본 배치 → RISC-V 추천</div></div>
+      </div>
+    </div>
+    <div class="card">
+      <details>
+        <summary>보정: 태그 원좌표 · 시리얼 원문</summary>
+        <svg id="tags" viewBox="0 0 320 240"></svg>
+        <div id="raw"></div>
+      </details>
+    </div>
+  </div>
+</main>
+<script>
+"use strict";
+// 보드 설정과 같아야 하는 값 (sw/cargo_gen.py): 하차 문 방향, 화물 순서
+const DOOR = "right";
+const NAMES = "CXABP";
+const COLOR = n => getComputedStyle(document.documentElement).getPropertyValue("--c" + n).trim();
+const STATE = {
+  N: "미적재", O: "적재됨", U: "미확인(가림)", K: "확인대 식별", H: "인계 대기", D: "배송 완료",
+  W: "오하차", Q: "픽업 대기", Z: "놓을 곳 없음", "-": "해당 없음"
+};
+const MODE = { L: "적재", D: "배송", Q: "픽업", F: "종료" };
+const EVENT = {
+  G: () => ["출발: 누락 없음, 순차 하차 가능", "ok"],
+  M: p => [`누락: ${p} 가 실리지 않음`, "err"],
+  B: () => ["출발 불가: 지금 배치로는 배송 순서대로 내릴 수 없음", "err"],
+  W: p => [`오하차: ${p} 는 지금 배송 대상이 아님`, "err"],
+  Z: p => [`${p} 놓을 곳 없음 (1개 이동까지 탐색)`, "err"],
+  D: p => [`인계 완료: ${p}`, "ok"],
+  Q: p => [`픽업 모드: ${p} 를 배송 순서에 추가`, ""],
+  C: p => [`픽업 취소: ${p}`, ""],
+  L: p => [`픽업 적재 완료: ${p}`, "ok"],
+  F: () => ["모든 배송 완료", "ok"],
+};
+const st = { M: ".".repeat(25), R: ".".repeat(25) + "-", S: null, P: "-----", O: "", V: null, T: "" };
+const rawLog = [];
+const $ = id => document.getElementById(id);
+
+// ---------------- 화면 ----------------
+const CS = 92, OX = 30, OY = 60, PADX = OX + 5 * CS + 40, PADW = 3 * CS - 10;
+function svg(tag, attrs, parent) {
+  const e = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+function cellsOf(map, ch) {
+  const out = [];
+  for (let i = 0; i < 25; i++) if (map[i] === ch) out.push([Math.floor(i / 5), i % 5]);
+  return out;
+}
+function centroid(cells) {
+  const r = cells.reduce((s, c) => s + c[0], 0) / cells.length, c = cells.reduce((s, c) => s + c[1], 0) / cells.length;
+  return [OX + (c + .5) * CS, OY + (r + .5) * CS];
+}
+function drawFloor() {
+  const f = $("floor");
+  f.innerHTML = "";
+  svg("defs", {}, f).innerHTML = NAMES.split("").map(n =>
+    `<marker id="arr${n}" viewBox="0 0 10 10" refX="7" refY="5" markerWidth="4" markerHeight="4" orient="auto">` +
+    `<path d="M0,0 L10,5 L0,10 z" fill="${COLOR(n)}"/></marker>`).join("");
+  const t = svg("text", { x: OX, y: 36, "font-size": 18, "font-weight": 700, fill: "var(--muted)" }, f);
+  t.textContent = "화물칸";
+  const tp = svg("text", { x: PADX, y: 36, "font-size": 18, "font-weight": 700, fill: "var(--muted)" }, f);
+  tp.textContent = "픽업·하차 확인대";
+  for (let i = 0; i < 25; i++) {
+    const r = Math.floor(i / 5), c = i % 5;
+    svg("rect", { x: OX + c * CS + 2, y: OY + r * CS + 2, width: CS - 4, height: CS - 4, rx: 8, fill: "var(--cell)" }, f);
+    const n = svg("text", { x: OX + c * CS + 8, y: OY + r * CS + 20, "font-size": 12, fill: "var(--muted)" }, f);
+    n.textContent = i;
+  }
+  // 하차 문
+  const dx = DOOR === "right" ? OX + 5 * CS + 6 : OX - 14;
+  svg("rect", { x: dx, y: OY, width: 8, height: 5 * CS, rx: 4, fill: "var(--accent)", opacity: .7 }, f);
+  const dt = svg("text", { x: dx - 2, y: OY + 5 * CS + 26, "font-size": 14, fill: "var(--accent)", "font-weight": 700 }, f);
+  dt.textContent = "하차 문";
+  // 순서: 실제 칸 채우기 -> 추천 점선 -> 이동 화살표 -> 실제 글자 -> 추천 글자
+  const letters = [];
+  for (const n of NAMES) {
+    const cells = cellsOf(st.M, n);
+    if (!cells.length) continue;
+    const unver = st.P[NAMES.indexOf(n)] === "U";
+    for (const [r, c] of cells)
+      svg("rect", { x: OX + c * CS + 4, y: OY + r * CS + 4, width: CS - 8, height: CS - 8, rx: 10,
+                    fill: COLOR(n), opacity: unver ? .35 : .92 }, f);
+    const [cx, cy] = centroid(cells);   // 오목한 모양(ㄱ)은 무게중심이 밖일 수 있어 가장 가까운 자기 칸에 글자
+    const near = cells.map(cl => centroid([cl])).sort((a, b) =>
+      Math.hypot(a[0] - cx, a[1] - cy) - Math.hypot(b[0] - cx, b[1] - cy))[0];
+    letters.push([n + (unver ? "?" : ""), near]);
+  }
+  const recs = [...new Set(st.R.slice(0, 25).replace(/\./g, ""))];
+  for (const ch of recs) {
+    const n = ch.toUpperCase();
+    for (const [r, c] of cellsOf(st.R, ch))
+      svg("rect", { x: OX + c * CS + 7, y: OY + r * CS + 7, width: CS - 14, height: CS - 14, rx: 10,
+                    fill: COLOR(n), "fill-opacity": .15, stroke: COLOR(n), "stroke-width": 4, "stroke-dasharray": "10 7" }, f);
+  }
+  for (const ch of recs) {
+    const n = ch.toUpperCase(), from = cellsOf(st.M, n);
+    if (ch === n || !from.length) continue;
+    const [x0, y0] = centroid(from), [x1, y1] = centroid(cellsOf(st.R, ch));
+    svg("line", { x1: x0, y1: y0, x2: x1, y2: y1, stroke: "#fff", "stroke-width": 14, "stroke-linecap": "round" }, f);
+    svg("line", { x1: x0, y1: y0, x2: x1, y2: y1, stroke: COLOR(n), "stroke-width": 8, "marker-end": `url(#arr${n})` }, f);
+  }
+  for (const [txt, [x, y]] of letters) {
+    const l = svg("text", { x, y: y + 13, "text-anchor": "middle", "font-size": 38, "font-weight": 800, fill: "#fff",
+                            stroke: "rgba(0,0,0,.25)", "stroke-width": 1 }, f);
+    l.textContent = txt;
+  }
+  for (const ch of recs) {
+    const n = ch.toUpperCase(), [r, c] = cellsOf(st.R, ch)[0];
+    const l = svg("text", { x: OX + c * CS + 12, y: OY + (r + 1) * CS - 14, "font-size": 17, "font-weight": 800,
+                            fill: COLOR(n), stroke: "var(--panel)", "stroke-width": 4, "paint-order": "stroke" }, f);
+    l.textContent = ch === n ? `${n} 추천` : `${n} 이동`;
+  }
+  // 확인대
+  svg("rect", { x: PADX, y: OY, width: PADW, height: 5 * CS, rx: 12, fill: "var(--pad)", stroke: "var(--line)" }, f);
+  let k = 0;
+  NAMES.split("").forEach((n, i) => {
+    const s = st.P[i];
+    if (!"KHWZ".includes(s)) return;
+    const y = OY + 14 + k * 112;
+    k++;
+    svg("rect", { x: PADX + 14, y, width: PADW - 28, height: 96, rx: 12, fill: COLOR(n),
+                  stroke: s === "W" || s === "Z" ? "var(--err)" : "none", "stroke-width": 6 }, f);
+    const l = svg("text", { x: PADX + 40, y: y + 64, "font-size": 46, "font-weight": 800, fill: "#fff" }, f);
+    l.textContent = n;
+    const m = svg("text", { x: PADX + 92, y: y + 56, "font-size": 18, "font-weight": 700, fill: "#fff" }, f);
+    m.textContent = { K: "점선 자리로", H: "KEY1 인계", W: "오하차!", Z: "놓을 곳 없음" }[s];
+  });
+}
+
+function render() {
+  drawFloor();
+  const S = st.S;
+  if (S) {
+    const [m, t, d, n, ok, err] = S;
+    $("mode").textContent = MODE[m] || m;
+    $("tlabel").textContent = m === "L" ? "첫 배송" : "현재 배송";
+    $("target").textContent = t === "-" ? "-" : t;
+    $("target").style.color = t === "-" ? "" : COLOR(t);
+    const pct = +n ? Math.floor(+d * 100 / +n) : 0;
+    $("pct").textContent = pct + "%";
+    $("pbar").style.width = pct + "%";
+    $("pcount").textContent = `${d} / ${n} 건 인계`;
+    $("sOk").textContent = ok === "1" ? "통과" : "실패";
+    $("sOk").style.color = ok === "1" ? "var(--ok)" : "var(--err)";
+    // 안내 문구
+    const b = $("banner");
+    const P = st.P, pend = NAMES.split("").find((x, i) => P[i] === "K");
+    const mv = st.R[25];
+    let msg, cls = "ok";
+    const wrong = NAMES.split("").find((x, i) => P[i] === "W");
+    const hold = NAMES.split("").find((x, i) => P[i] === "Z");
+    if (wrong) { msg = `오하차! ${wrong} 는 지금 배송 대상이 아닙니다 (대상: ${t})`; cls = "err"; }
+    else if (hold) { msg = `${hold} 를 놓을 곳이 없습니다 (PICKUP HOLD)`; cls = "err"; }
+    else if (ok !== "1") { msg = "지금 배치로는 배송 순서대로 내릴 수 없습니다"; cls = "err"; }
+    else if (m === "F") msg = "모든 배송 완료";
+    else if (pend && mv === "1") {
+      const q = [...st.R.slice(0, 25)].find(c => c !== "." && c === c.toLowerCase());
+      msg = `${q.toUpperCase()} 를 화살표 자리로 옮긴 뒤 ${pend} 를 점선 자리에 놓으세요`; cls = "wait";
+    } else if (pend && mv === "0") { msg = `${pend} 를 점선 자리에 놓으세요`; cls = "wait"; }
+    else if (P.includes("H")) { msg = `${t} 인계: KEY1 을 누르세요`; cls = "wait"; }
+    else if (m === "Q") { msg = "픽업 화물 P 를 확인대에 올리세요"; cls = "wait"; }
+    else if (m === "L") msg = "화물을 확인대에 올리면 놓을 자리를 계산합니다 · 다 실으면 KEY2 로 출발";
+    else msg = `${t} 를 내려 확인대에 올리세요`;
+    b.textContent = msg;
+    b.className = "banner " + cls;
+  }
+  // 화물 표
+  const order = st.O || "";
+  const rows = [...new Set(order + NAMES)].filter(n => st.P[NAMES.indexOf(n)] !== "-" || order.includes(n));
+  $("pkgs").innerHTML = rows.map(n => {
+    const s = st.P[NAMES.indexOf(n)] || "-";
+    const idx = order.indexOf(n);
+    const cur = S && S[1] === n ? " class=\"cur\"" : "";
+    return `<tr${cur}><td style="width:36px"><span class="sw" style="background:${COLOR(n)}">${n}</span></td>` +
+      `<td class="hint">${idx >= 0 ? (idx + 1) + "번째" : "-"}</td>` +
+      `<td style="text-align:right"><span class="badge b-${s === "-" ? "x" : s}">${STATE[s] || s}</span></td></tr>`;
+  }).join("");
+  // 판단 수치
+  const mv = st.R[25];
+  $("sMv").textContent = { "0": "0개", "1": "1개", "-": "-", Z: "불가" }[mv] ?? mv;
+  if (st.V) {
+    const [cand, cyc, bs, bo] = st.V.split(" ");
+    $("sCand").textContent = cand;
+    const us = +cyc / 50;
+    $("sTime").textContent = us >= 1000 ? (us / 1000).toFixed(2) + " ms" : us.toFixed(0) + " µs";
+    $("sCmp").textContent = bs === "-" ? "-" : `${bs}개 → ${bo}개`;
+  }
+  // 태그 원좌표
+  const tg = $("tags");
+  tg.innerHTML = "";
+  for (const e of st.T.split(";").filter(Boolean)) {
+    const [id, x, y] = e.split(",").map(Number);
+    svg("circle", { cx: x, cy: y, r: 7, fill: "var(--accent)" }, tg);
+    const l = svg("text", { x: x + 9, y: y + 5, "font-size": 14, fill: "var(--ink)" }, tg);
+    l.textContent = `${id} (${x},${y})`;
+  }
+}
+
+function addLog(text, cls) {
+  const d = document.createElement("div");
+  const t = new Date().toLocaleTimeString("ko-KR", { hour12: false });
+  d.innerHTML = `<span class="t">${t}</span><span class="${cls}"></span>`;
+  d.lastChild.textContent = text;
+  $("log").prepend(d);
+}
+
+// ---------------- 줄 해석 (판단 없음, 표시만) ----------------
+let dirty = false;
+function handle(line) {
+  line = line.replace(/\r$/, "");
+  if (!line) return;
+  rawLog.push(line);
+  const raw = $("raw");
+  raw.textContent = rawLog.slice(-40).join("\n");
+  raw.scrollTop = raw.scrollHeight;
+  const k = line[0], v = line.slice(1);
+  if (k === "M" && v.length === 25) st.M = v;
+  else if (k === "R" && v.length === 26) st.R = v;
+  else if (k === "S" && v.length === 6) st.S = v;
+  else if (k === "P" && v.length === 5) st.P = v;
+  else if (k === "O") st.O = v;
+  else if (k === "V") st.V = v;
+  else if (k === "T") st.T = v;
+  else if (k === "I") { addLog("보드 시작: RISC-V 프로그램 실행", "ok"); return; }
+  else if (k === "E" && EVENT[v[0]]) { const [t, c] = EVENT[v[0]](v[1] || ""); addLog(t, c); }
+  else return;
+  if (!dirty) { dirty = true; requestAnimationFrame(() => { dirty = false; render(); }); }
+}
+
+// ---------------- Web Serial ----------------
+async function connect() {
+  if (!("serial" in navigator)) { alert("Chrome 또는 Edge 에서 열어 주세요 (Web Serial)."); return; }
+  const port = await navigator.serial.requestPort();
+  await port.open({ baudRate: 115200 });
+  $("cdot").classList.add("on");
+  $("cstat").textContent = "연결됨 115200";
+  $("btnConnect").disabled = true;
+  addLog("보드 연결", "ok");
+  const reader = port.readable.pipeThrough(new TextDecoderStream()).getReader();
+  let buf = "";
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += value;
+      const lines = buf.split("\n");
+      buf = lines.pop();
+      lines.forEach(handle);
+    }
+  } catch (e) {
+    addLog("연결 끊김: " + e.message, "err");
+  }
+  $("cdot").classList.remove("on");
+  $("cstat").textContent = "연결 끊김";
+  $("btnConnect").disabled = false;
+}
+
+// 로그 재생: M 줄마다 한 프레임, 0.35 초 간격
+async function replay(text) {
+  addLog("로그 재생 시작", "");
+  const frames = [];
+  for (const l of text.split("\n")) {
+    if (l[0] === "M" || !frames.length) frames.push([]);
+    frames[frames.length - 1].push(l);
+  }
+  for (const f of frames) {
+    f.forEach(handle);
+    await new Promise(r => setTimeout(r, 350));
+  }
+  addLog("로그 재생 끝", "");
+}
+
+$("btnConnect").onclick = () => connect().catch(e => addLog("연결 실패: " + e.message, "err"));
+$("btnReplay").onclick = () => $("fileReplay").click();
+$("fileReplay").onchange = async e => { const f = e.target.files[0]; if (f) replay(await f.text()); };
+$("btnSave").onclick = () => {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([rawLog.join("\n") + "\n"], { type: "text/plain" }));
+  a.download = `cargofit_${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "")}.txt`;
+  a.click();
+};
+const q = new URLSearchParams(location.search).get("replay");
+if (q) fetch(q).then(r => r.text()).then(replay);
+render();
+</script>
+</body>
+</html>

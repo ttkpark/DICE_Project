@@ -1,0 +1,26 @@
+[
+  {
+    "label": "DE2 W13_HUSKY 굽기",
+    "command": "& \"C:\\altera\\13.0sp1\\quartus\\bin\\quartus_pgm.exe\" -c USB-Blaster -m JTAG -o \"p;output_files/W13_HUSKY.sof\"",
+    "cwd": "C:\\Users\\GH\\Desktop\\class-2026-2\\DICE-quartus\\W13_husky",
+    "description": "USB-Blaster(JTAG)로 W13_HUSKY.sof 를 DE2 에 올림 — 보드 재구성됨",
+    "group": "DE2",
+    "lock": "usb-blaster",
+    "confirm": "DE2 보드에 W13_HUSKY.sof 를 굽습니다. 진행할까요?"
+  },
+  {
+    "label": "DE2 CARGO FIT 굽기",
+    "command": "& \"C:\\altera\\13.0sp1\\quartus\\bin\\quartus_pgm.exe\" -c \"USB-Blaster [USB-0]\" -m JTAG -o \"p;P2.sof\"",
+    "cwd": "Project_2/fpga",
+    "description": "CARGO FIT(P2.sof)를 DE2 에 올림 — SW0 은 내려 둘 것",
+    "group": "DE2",
+    "lock": "usb-blaster",
+    "confirm": "DE2 보드에 CARGO FIT(P2.sof)를 굽습니다. 진행할까요?"
+  },
+  {
+    "label": "CARGO FIT 대시보드 열기",
+    "command": "Start-Process msedge \"file:///C:/Users/GH/Desktop/DICE_Project/Project_2/host/dashboard.html\"",
+    "description": "Edge 로 대시보드를 엶 → '보드 연결'에서 COM11 선택 (Web Serial)",
+    "group": "DE2"
+  }
+]

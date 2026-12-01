@@ -1,0 +1,1402 @@
+#!/usr/bin/env python3
+"""cargo_gen.py - CARGO FIT RISC-V 프로그램(sw/cargo.s)과 DMEM 표(cargo_data.hex) 생성기.
+
+RISC-V(P1 CORE)는 add sub and addi lw sw beq jal 8개 명령만 안다. jalr 이 없어 서브루틴 대신
+파이썬 함수로 같은 코드를 펼쳐 쓴다(매크로). 판단은 전부 생성된 RISC-V 코드가 실행 중에 한다.
+이 스크립트가 미리 만드는 것은 "형태·위치·회전별 점유 마스크와 하차 경로 마스크" 표뿐이다
+(설계안의 'ROM 테이블 사전 계산'). 정답(어디에 놓을지)은 표에 없다.
+
+    python sw/cargo_gen.py          # sw/cargo.s, fpga/cargo.hex, fpga/cargo_data.hex 생성
+"""
+import re
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent.parent / "Project_1/Project1_R1p7_Update_20261112/tools"))
+import rv32i_assembler as asm  # noqa: E402
+
+# ============ 설정: 실물에 맞춰 여기만 고친다 ============
+N = 5                     # 화물칸 5x5, 칸 번호 = 열 + 5*행 (행 0 = 화면 위)
+DOOR = "right"            # 하차 문 방향: "right" = 확인대 쪽(바닥 PDF), "left" = 반대쪽
+K_DEBOUNCE = 2            # 같은 위치가 K 프레임 연속일 때 확정
+# HuskyLens 화면 좌표(320x240) 보정값. 카메라 설치 후 대시보드 T 줄(태그 원좌표)을 보고 고친다.
+XB = [52, 80, 109, 138, 167, 196]   # 화물칸 열 경계 x (12-01 실측: 칸0 (63,52) 칸4 (175,41) 칸20 (69,168) 칸24 (188,156), 한 칸 약 29 px)
+XPAD = 285                        # 확인대 오른쪽 끝 x (196 + 3칸, 계산값)
+YB = [32, 61, 90, 119, 148, 177]    # 행 경계 y
+# 카메라 방향: 화면 x 가 열(왼쪽 화물칸 -> 오른쪽 확인대), y 가 행이 되도록 맞춘다
+SWAP_XY = False           # True 면 화면 x, y 를 바꿔 읽음 (카메라가 90도 돌아감)
+FLIP_X = False            # True 면 열 방향 좌표를 뒤집음
+FLIP_Y = False            # True 면 행 방향 좌표를 뒤집음
+# 이름, 태그 ID, 모양, 놓는 선호.  모양: '1' = 첫 태그 칸, '2' = 둘째 태그 칸, '#' = 몸
+#   태그 2개 화물은 두 태그의 상대 위치로 4방향 회전을 인식한다.
+#   '1' 이 없는 2x2 는 태그가 정중앙(격자 교차점)에 있다 -> 돌려 놓아도 같은 자리.
+#   선호 "door" = 문 가까이(먼저 내릴 화물), "deep" = 안쪽(나중에 내릴 화물)
+PKGS = [
+    ("C", [1],    ["##", "##"],                "door"),
+    ("X", [2, 3], ["1##", "..#", "..2"],       "door"),
+    ("A", [4, 6], ["1#2"],                     "deep"),
+    ("B", [5, 7], ["1#", ".#", ".2"],          "deep"),
+    ("P", [8],    ["##", "##"],                "door"),
+]
+ORDER = "CXAB"            # 기본 배송 순서
+PICKUP = "P"              # 배송 중 픽업 화물 (현재 배송 대상 바로 뒤에 끼움)
+# ========================================================
+
+NAMES = "".join(p[0] for p in PKGS)
+NP = len(PKGS)
+PI = NAMES.index(PICKUP)
+ROT2 = [i for i, p in enumerate(PKGS) if len(p[1]) == 2]
+assert sum(len(p[1]) for p in PKGS) <= 8, "HuskyLens 표는 태그 8개까지"
+
+
+# ---------------- 배치 표 ----------------
+def parse(shape):
+    cells, tags = [], {}
+    for r, row in enumerate(shape):
+        for c, ch in enumerate(row):
+            if ch in "#12":
+                cells.append((r, c))
+            if ch in "12":
+                tags[ch] = (r, c)
+    centered = "1" not in tags
+    if centered:
+        assert shape == ["##", "##"], "중앙 태그는 2x2 만"
+    ar, ac = (0, 0) if centered else tags["1"]
+    offs = [(r - ar, c - ac) for r, c in cells]
+    second = (tags["2"][0] - ar, tags["2"][1] - ac) if "2" in tags else None
+    return offs, second, centered
+
+
+def rot90(v):            # 화면 좌표(행 아래, 열 오른쪽)에서 시계 방향 90도
+    return (v[1], -v[0])
+
+
+def path_cells(cells):
+    out = set()
+    for r, c in cells:
+        rng = range(c + 1, N) if DOOR == "right" else range(0, c)
+        out |= {(r, c2) for c2 in rng}
+    return out - set(cells)
+
+
+def mask(cells):
+    return sum(1 << (r * N + c) for r, c in cells)
+
+
+def placements(pi):
+    """화물 pi 의 모든 (회전, 태그 칸) 배치. 선호 순서로 정렬. 각 항목 dict."""
+    name, ids, shape, pref = PKGS[pi]
+    offs, second, _ = parse(shape)
+    nrot = 4 if second else 1
+    out = []
+    for rot in range(nrot):
+        o = offs
+        for _ in range(rot):
+            o = [rot90(v) for v in o]
+        for ar in range(N):
+            for ac in range(N):
+                cells = [(ar + dr, ac + dc) for dr, dc in o]
+                if all(0 <= r < N and 0 <= c < N for r, c in cells):
+                    out.append(dict(rot=rot, r=ar, c=ac, cells=cells,
+                                    mask=mask(cells), path=mask(path_cells(cells))))
+    door_col = N - 1 if DOOR == "right" else 0
+
+    def dist_door(p):
+        return [abs(door_col - c) for _, c in p["cells"]]
+
+    if pref == "door":
+        out.sort(key=lambda p: (min(dist_door(p)), sum(dist_door(p)), min(r for r, _ in p["cells"]), p["rot"]))
+    else:
+        out.sort(key=lambda p: (-min(dist_door(p)), -sum(dist_door(p)), min(r for r, _ in p["cells"]), p["rot"]))
+    return out, second, nrot
+
+
+PL = [placements(i) for i in range(NP)]
+
+
+# ---------------- DMEM 배치 ----------------
+class Mem:
+    def __init__(self):
+        self.words = [0] * 2048
+        self.sym = {}
+        self.top = 0
+
+    def alloc(self, name, n=1, init=None):
+        self.sym[name] = self.top
+        if init is not None:
+            for i, v in enumerate(init):
+                self.words[self.top // 4 + i] = v & 0xFFFFFFFF
+        self.top += 4 * n
+        return self.sym[name]
+
+
+M = Mem()
+S = M.sym
+M.alloc("NULL")                                  # 주소 0 은 '없음'으로 쓰므로 비워 둠
+M.alloc("C_SIGN", 1, [0x80000000])
+M.alloc("C_LEDALL", 1, [0x3FFFF])
+M.alloc("POW10", 11, [10 ** k for k in range(9, -1, -1)] + [0])
+# 경계 표: [y 0..5, x 0..5]. QB = 칸 경계(태그가 칸 가운데), QC = 칸 가운데 경계(태그가 교차점: 중앙 태그)
+XM = [(XB[k] + XB[k + 1]) // 2 for k in range(5)]
+YM = [(YB[k] + YB[k + 1]) // 2 for k in range(5)]
+M.alloc("QB", 12, YB + XB)
+M.alloc("QC", 12, YM + [YB[5]] + XM + [XB[5]])
+M.alloc("XPAD", 1, [XPAD])
+M.alloc("QSEL", NP, [M.sym["QC"] if parse(p[2])[2] else M.sym["QB"] for p in PKGS])
+M.alloc("TWO", NP, [int(len(p[1]) == 2) for p in PKGS])
+M.alloc("ROTBASE", NP)
+M.alloc("LETTER", NP, [ord(p[0]) for p in PKGS])
+M.alloc("LOWER", NP, [ord(p[0].lower()) for p in PKGS])
+M.alloc("TAGID", NP, [p[1][0] for p in PKGS])
+idpkg = [0] * 16
+for i, p in enumerate(PKGS):
+    idpkg[p[1][0]] = i + 1
+    if len(p[1]) == 2:
+        idpkg[p[1][1]] = 16 + i
+M.alloc("IDPKG", 16, idpkg)
+M.alloc("MODECH", 4, [ord(c) for c in "LDQF"])
+M.alloc("PCT", 48, [(d * 100 // n if n else 0) if d <= n else 0 for n in range(6) for d in range(8)])
+M.alloc("ANCHBASE", NP)
+M.alloc("PLBASE", NP)
+M.alloc("PLCNT", NP, [len(pl[0]) for pl in PL])
+# ---- 실행 중 상태 (프로그램 시작 때 0 으로 지움) ----
+STATE0 = M.top
+for name, n in [("OBS", NP), ("CAND", NP), ("CNT", NP), ("CONF", NP), ("PLACE", NP), ("DELIV", NP),
+                ("INJOB", NP), ("STATE", NP), ("PREV", NP), ("ORDER", NP), ("ORDN", 1), ("MODE", 1),
+                ("LASTSEQ", 1), ("LASTK1", 1), ("LASTK2", 1), ("ERRFLASH", 1), ("BLINK", 1),
+                ("T1F", NP), ("T1R", NP), ("T1C", NP), ("T1CELL", NP), ("T2F", NP), ("T2R", NP), ("T2C", NP),
+                ("TP", 1), ("TI", 1), ("BOARDOK", 1), ("NPEND", 1), ("RREC", 1), ("RQ", 1), ("RQREC", 1),
+                ("RMV", 1), ("CANDS", 1), ("BEST", 1), ("BS", 1), ("BO", 1), ("DCOUNT", 1),
+                ("CYC0", 1), ("CYC1", 1), ("ERR", 1), ("WAITF", 1), ("OCCWO", 1), ("OCC2", 1),
+                ("MAPBUF", 25), ("EVN", 1), ("EVBUF", 16)]:
+    M.alloc(name, n)
+STATE1 = M.top
+assert M.top < 0x600, hex(M.top)
+M.top = 0x600
+for i in range(NP):                              # 배치 기록: mask, path, 태그 행, 태그 열 (16 B)
+    recs, second, nrot = PL[i]
+    M.words[S["PLBASE"] // 4 + i] = M.top
+    for p in recs:
+        p["addr"] = M.top
+        M.alloc(f"REC{i}_{p['addr']}", 4, [p["mask"], p["path"], p["r"], p["c"]])
+for i in range(NP):                              # 인식 표: (회전*25 + 태그 칸) -> 기록 주소, 0 = 칸 밖
+    recs, second, nrot = PL[i]
+    base = M.alloc(f"ANCH{i}", 25 * nrot)
+    M.words[S["ANCHBASE"] // 4 + i] = base
+    for p in recs:
+        M.words[base // 4 + p["rot"] * 25 + p["r"] * N + p["c"]] = p["addr"]
+for i in ROT2:                                   # 회전 표: (dr+2)*5 + (dc+2) -> 회전*100 + 1, 0 = 모양과 안 맞음
+    _, v, _ = parse(PKGS[i][2])
+    base = M.alloc(f"ROT{i}", 25)
+    M.words[S["ROTBASE"] // 4 + i] = base
+    for rot in range(4):
+        dr, dc = v
+        assert abs(dr) <= 2 and abs(dc) <= 2, "둘째 태그는 첫 태그에서 2칸 이내"
+        M.words[base // 4 + (dr + 2) * 5 + (dc + 2)] = rot * 100 + 1
+        v = rot90(v)
+assert M.top <= 8192, hex(M.top)
+
+MMIO = dict(SEQ=-2048, COUNT=-2044, ERRH=-2040, KEY1=-2036, KEY2=-2032, CYCLE=-2028, TXCNT=-2024,
+            BLK=-1792, HEX=-1024, LEDR=-960, LEDG=-956, TXD=-948)
+
+
+# ---------------- 어셈블리 매크로 ----------------
+A = []          # (kind, text): kind 'i' 명령, 'l' 라벨, 'c' 주석
+_n = [0]
+
+
+def L(tag="L"):
+    _n[0] += 1
+    return f"{tag}_{_n[0]}"
+
+
+def e(s):
+    A.append(("i", s))
+
+
+def lab(name):
+    A.append(("l", name))
+
+
+def com(s):
+    A.append(("c", s))
+
+
+def j(l):
+    e(f"jal x0,{l}")
+
+
+def beq(a, b, l):
+    e(f"beq {a},{b},{l}")
+
+
+def bne(a, b, l):
+    s = L("ne")
+    beq(a, b, s)
+    j(l)
+    lab(s)
+
+
+def li(rd, v):
+    assert -2048 <= v < 2048, v
+    e(f"addi {rd},x0,{v}")
+
+
+def lw(rd, sym, base="x0", off=0):
+    a = (S[sym] if isinstance(sym, str) and sym in S else MMIO[sym] if isinstance(sym, str) else sym) + off
+    e(f"lw {rd},{a}({base})")
+
+
+def sw(rs, sym, base="x0", off=0):
+    a = (S[sym] if isinstance(sym, str) and sym in S else MMIO[sym] if isinstance(sym, str) else sym) + off
+    e(f"sw {rs},{a}({base})")
+
+
+def blt(a, b, l, t):       # 부호 있는 a < b (x31 = 0x80000000)
+    e(f"sub {t},{a},{b}")
+    e(f"and {t},{t},x31")
+    bne(t, "x0", l)
+
+
+def bge(a, b, l, t):
+    e(f"sub {t},{a},{b}")
+    e(f"and {t},{t},x31")
+    beq(t, "x0", l)
+
+
+def or_(rd, a, b, t):      # a | b = a + b - (a & b)
+    e(f"and {t},{a},{b}")
+    e(f"add {rd},{a},{b}")
+    e(f"sub {rd},{rd},{t}")
+
+
+def andn(rd, a, b, t):     # a & ~b = a - (a & b)
+    e(f"and {t},{a},{b}")
+    e(f"sub {rd},{a},{t}")
+
+
+def mul4(rd, r):
+    e(f"add {rd},{r},{r}")
+    e(f"add {rd},{rd},{rd}")
+
+
+def putc_imm(ch, t="x13"):
+    li(t, ord(ch))
+    sw(t, "TXD")
+
+
+def putc(r):
+    sw(r, "TXD")
+
+
+def puts(s, t="x13"):
+    for ch in s:
+        putc_imm(ch, t)
+
+
+def abs_into(rd, t):       # rd = |rd|
+    s = L("abs")
+    e(f"and {t},{rd},x31")
+    beq(t, "x0", s)
+    e(f"sub {rd},x0,{rd}")
+    lab(s)
+
+
+def event(code, preg4=None):
+    """이벤트 하나를 EVBUF 에 쌓음 (최대 8). preg4 = 화물 번호*4 가 든 레지스터. x11, x12 사용."""
+    s = L("ev")
+    lw("x11", "EVN")
+    li("x12", 64)
+    beq("x11", "x12", s)
+    li("x12", ord(code))
+    sw("x12", "EVBUF", "x11")
+    if preg4:
+        lw("x12", "LETTER", preg4)
+    else:
+        li("x12", 0)
+    sw("x12", "EVBUF", "x11", 4)
+    e("addi x11,x11,8")
+    sw("x11", "EVN")
+    lab(s)
+
+
+def occ_into(rd="x16"):
+    """rd = 배송 안 끝난 칸 위 화물 마스크 OR. x21..x23 사용."""
+    li(rd, 0)
+    for p in range(NP):
+        s = L("occ")
+        lw("x21", "PLACE", off=4 * p)
+        beq("x21", "x0", s)
+        lw("x22", "DELIV", off=4 * p)
+        bne("x22", "x0", s)
+        lw("x22", "NULL", "x21")
+        or_(rd, rd, "x22", "x23")
+        lab(s)
+
+
+def check(count=False):
+    """순차 하차 검증: PLACE/ORDER 대로 배송 순서마다 하차 경로 AND 나머지 점유 == 0 이면 가상 제거.
+    결과 x27 = 1 통과 / 0 실패. count=True 이면 x27 = 막힌 화물 수(막혀도 계속). x20..x27 사용."""
+    occ_into("x20")
+    loop, nxt, fail, done = L("ck"), L("ckn"), L("ckf"), L("ckd")
+    li("x27", 0 if count else 1)
+    lw("x24", "ORDN")
+    li("x25", S["ORDER"])
+    lab(loop)
+    beq("x24", "x0", done)
+    lw("x21", "NULL", "x25")
+    mul4("x21", "x21")
+    lw("x22", "DELIV", "x21")
+    bne("x22", "x0", nxt)
+    lw("x26", "PLACE", "x21")
+    beq("x26", "x0", nxt)
+    lw("x22", "NULL", "x26")
+    andn("x20", "x20", "x22", "x23")
+    lw("x22", "NULL", "x26", 4)
+    e("and x22,x22,x20")
+    if count:
+        beq("x22", "x0", nxt)
+        e("addi x27,x27,1")
+    else:
+        bne("x22", "x0", fail)
+    lab(nxt)
+    e("addi x25,x25,4")
+    e("addi x24,x24,-1")
+    j(loop)
+    lab(fail)
+    li("x27", 0)
+    lab(done)
+
+
+def printdec(v):
+    """레지스터 v 의 값(0..2^31-1)을 10진으로 출력. v, x14..x18 사용."""
+    loop, out, done, nopr, sub_ = L("pd"), L("pdo"), L("pdd"), L("pdn"), L("pds")
+    li("x17", S["POW10"])
+    li("x18", 0)
+    lab(loop)
+    lw("x16", "NULL", "x17")
+    beq("x16", "x0", done)
+    li("x15", 0)
+    lab(sub_)
+    blt(v, "x16", out, "x14")
+    e(f"sub {v},{v},x16")
+    e("addi x15,x15,1")
+    j(sub_)
+    lab(out)
+    s1 = L("pd1")
+    beq("x15", "x0", s1)
+    li("x18", 1)
+    lab(s1)
+    li("x14", 1)
+    s2 = L("pd2")
+    beq("x16", "x14", s2)
+    beq("x18", "x0", nopr)
+    lab(s2)
+    e("addi x15,x15,48")
+    putc("x15")
+    lab(nopr)
+    e("addi x17,x17,4")
+    j(loop)
+    lab(done)
+
+
+def paint(rec, letter):
+    """MAPBUF 의 rec 마스크 칸에 letter 글자. x10..x12, x14 사용."""
+    loop, skip = L("pt"), L("pts")
+    lw("x10", "NULL", rec)
+    li("x11", 1)
+    li("x12", 0)
+    lab(loop)
+    e("and x14,x10,x11")
+    beq("x14", "x0", skip)
+    sw(letter, "MAPBUF", "x12")
+    lab(skip)
+    e("add x11,x11,x11")
+    e("addi x12,x12,4")
+    li("x14", 4 * N * N)
+    bne("x12", "x14", loop)
+
+
+def map_clear():
+    loop = L("mc")
+    li("x12", 0)
+    li("x11", ord("."))
+    li("x14", 4 * N * N)
+    lab(loop)
+    sw("x11", "MAPBUF", "x12")
+    e("addi x12,x12,4")
+    bne("x12", "x14", loop)
+
+
+def map_print():
+    loop = L("mp")
+    li("x12", 0)
+    li("x14", 4 * N * N)
+    lab(loop)
+    lw("x11", "MAPBUF", "x12")
+    putc("x11")
+    e("addi x12,x12,4")
+    bne("x12", "x14", loop)
+    putc_imm("\n")
+
+
+def find_target():
+    """TP = 순서상 첫 미배송 화물 번호*4 (-1 없음), TI = ORDER 안 위치(바이트)."""
+    loop, found, done = L("ft"), L("ftf"), L("ftd")
+    li("x1", -1)
+    sw("x1", "TP")
+    li("x2", 0)
+    lw("x3", "ORDN")
+    mul4("x3", "x3")
+    lab(loop)
+    beq("x2", "x3", done)
+    lw("x4", "ORDER", "x2")
+    mul4("x4", "x4")
+    lw("x5", "DELIV", "x4")
+    beq("x5", "x0", found)
+    e("addi x2,x2,4")
+    j(loop)
+    lab(found)
+    sw("x4", "TP")
+    sw("x2", "TI")
+    lab(done)
+
+
+def board_check():
+    check()
+    sw("x27", "BOARDOK")
+
+
+# ================= 프로그램 =================
+com("cargo.s - CARGO FIT 엔진 (cargo_gen.py 가 만든 파일, 직접 고치지 말 것)")
+com("P1 CORE 8개 명령만: add sub and addi lw sw beq jal")
+lab("start")
+lw("x31", "C_SIGN")
+loop = L("clr")
+li("x1", STATE0)
+li("x2", STATE1)
+lab(loop)
+sw("x0", "NULL", "x1")
+e("addi x1,x1,4")
+bne("x1", "x2", loop)
+for i, ch in enumerate(ORDER):
+    li("x1", NAMES.index(ch))
+    sw("x1", "ORDER", off=4 * i)
+    li("x1", 1)
+    sw("x1", "INJOB", off=4 * NAMES.index(ch))
+li("x1", len(ORDER))
+sw("x1", "ORDN")
+lw("x1", "SEQ")
+sw("x1", "LASTSEQ")
+lw("x1", "KEY1")
+sw("x1", "LASTK1")
+lw("x1", "KEY2")
+sw("x1", "LASTK2")
+puts("ICARGO FIT\n")              # 부팅 줄: RISC-V 가 돌기 시작했다는 표시
+
+lab("wait")
+lw("x1", "SEQ")
+lw("x2", "LASTSEQ")
+beq("x1", "x2", "wait")
+sw("x1", "LASTSEQ")
+lw("x1", "CYCLE")
+sw("x1", "CYC0")
+sw("x0", "EVN")
+
+com("---- 1) 인식: 태그 -> 화물, 화면 좌표 -> 격자 칸 / 확인대 ----")
+for p in range(NP):
+    sw("x0", "OBS", off=4 * p)
+    sw("x0", "T1F", off=4 * p)
+    sw("x0", "T2F", off=4 * p)
+lw("x2", "COUNT")
+li("x3", MMIO["BLK"])
+blk, nxt, bdone, pad, prim, single = "blk", "blk_next", "blk_done", "blk_pad", "blk_prim", "blk_single"
+lab(blk)
+beq("x2", "x0", bdone)
+lw("x4", "NULL", "x3")                          # ID
+lw("x5", "NULL", "x3", 8 if SWAP_XY else 4)     # 열 방향 좌표
+lw("x6", "NULL", "x3", 4 if SWAP_XY else 8)     # 행 방향 좌표
+if FLIP_X:
+    li("x8", 239 if SWAP_XY else 319)
+    e("sub x5,x8,x5")
+if FLIP_Y:
+    li("x8", 319 if SWAP_XY else 239)
+    e("sub x6,x8,x6")
+li("x7", -16)
+e("and x7,x4,x7")
+bne("x7", "x0", nxt)              # ID >= 16 무시
+mul4("x7", "x4")
+lw("x7", "IDPKG", "x7")           # 1..NP = 첫 태그(화물+1), 16+p = 둘째 태그
+beq("x7", "x0", nxt)
+li("x30", 0)                      # x30 = 1 이면 둘째 태그, x29 = 화물 번호*4
+li("x12", 16)
+s_ = L("sec")
+blt("x7", "x12", s_, "x13")
+li("x30", 1)
+e("addi x7,x7,-15")
+lab(s_)
+e("addi x7,x7,-1")
+mul4("x29", "x7")
+lw("x28", "QSEL", "x29")          # 이 화물의 경계 표 (칸 가운데 태그 / 교차점 태그)
+lw("x8", 0, "x28")
+blt("x6", "x8", nxt, "x9")
+lw("x8", 20, "x28")
+bge("x6", "x8", nxt, "x9")
+li("x9", 0)                       # 행
+for k in range(1, 5):
+    s_ = L("row")
+    lw("x8", 4 * k, "x28")
+    blt("x6", "x8", s_, "x10")
+    e("addi x9,x9,1")
+    lab(s_)
+lw("x8", 24, "x28")
+blt("x5", "x8", nxt, "x10")
+lw("x8", "XPAD")
+bge("x5", "x8", nxt, "x10")
+lw("x8", 44, "x28")
+bge("x5", "x8", pad, "x10")
+li("x10", 0)                      # 열
+for k in range(1, 5):
+    s_ = L("col")
+    lw("x8", 24 + 4 * k, "x28")
+    blt("x5", "x8", s_, "x11")
+    e("addi x10,x10,1")
+    lab(s_)
+e("add x11,x9,x9")                # 칸 = 행*5 + 열
+e("add x11,x11,x11")
+e("add x11,x11,x9")
+e("add x11,x11,x10")
+li("x12", 1)
+beq("x30", "x0", prim)
+sw("x9", "T2R", "x29")            # 둘째 태그
+sw("x10", "T2C", "x29")
+sw("x12", "T2F", "x29")
+j(nxt)
+lab(prim)
+lw("x13", "TWO", "x29")
+beq("x13", "x0", single)
+sw("x9", "T1R", "x29")            # 태그 2개 화물의 첫 태그: 회전은 아래에서 판별
+sw("x10", "T1C", "x29")
+sw("x11", "T1CELL", "x29")
+sw("x12", "T1F", "x29")
+j(nxt)
+lab(single)
+lw("x12", "ANCHBASE", "x29")
+mul4("x11", "x11")
+e("add x12,x12,x11")
+lw("x12", "NULL", "x12")          # 기록 주소, 0 = 칸 밖으로 삐져나감 -> 못 본 것으로
+beq("x12", "x0", nxt)
+sw("x12", "OBS", "x29")
+j(nxt)
+lab(pad)                          # 확인대 (첫 태그든 둘째 태그든)
+li("x12", 1)
+sw("x12", "OBS", "x29")
+lab(nxt)
+e("addi x3,x3,16")
+e("addi x2,x2,-1")
+j(blk)
+lab(bdone)
+com("태그 2개 화물: 두 태그의 상대 위치로 회전 판별")
+for p in ROT2:
+    o = 4 * p
+    xdone = L("xd")
+    lw("x1", "OBS", off=o)
+    li("x2", 1)
+    beq("x1", "x2", xdone)
+    lw("x1", "T1F", off=o)
+    beq("x1", "x0", xdone)
+    lw("x1", "T2F", off=o)
+    beq("x1", "x0", xdone)
+    lw("x1", "T2R", off=o)
+    lw("x2", "T1R", off=o)
+    e("sub x1,x1,x2")
+    e("addi x1,x1,2")             # dr + 2
+    lw("x3", "T2C", off=o)
+    lw("x2", "T1C", off=o)
+    e("sub x3,x3,x2")
+    e("addi x3,x3,2")             # dc + 2
+    li("x4", 5)
+    blt("x1", "x0", xdone, "x5")
+    bge("x1", "x4", xdone, "x5")
+    blt("x3", "x0", xdone, "x5")
+    bge("x3", "x4", xdone, "x5")
+    e("add x2,x1,x1")
+    e("add x2,x2,x2")
+    e("add x2,x2,x1")
+    e("add x2,x2,x3")
+    mul4("x2", "x2")
+    lw("x3", "ROTBASE", off=o)
+    e("add x2,x2,x3")
+    lw("x2", "NULL", "x2")        # 회전*100 + 1, 0 = 모양과 안 맞음
+    beq("x2", "x0", xdone)
+    e("addi x2,x2,-1")
+    lw("x3", "ANCHBASE", off=o)
+    e("add x2,x2,x3")
+    lw("x3", "T1CELL", off=o)
+    mul4("x3", "x3")
+    e("add x2,x2,x3")
+    lw("x2", "NULL", "x2")
+    beq("x2", "x0", xdone)
+    sw("x2", "OBS", off=o)
+    lab(xdone)
+
+com("---- 2) 흔들림 거르기: 같은 관측이 K 프레임 연속이면 확정. 못 봄(0)은 하차가 아님 ----")
+for p in range(NP):
+    o = 4 * p
+    same, chk, nok, ap, keep = L("db"), L("dbc"), L("dbn"), L("dba"), L("dbk")
+    lw("x1", "OBS", off=o)
+    lw("x2", "CAND", off=o)
+    lw("x3", "CNT", off=o)
+    beq("x1", "x2", same)
+    sw("x1", "CAND", off=o)
+    li("x3", 1)
+    j(chk)
+    lab(same)
+    e("addi x3,x3,1")
+    lab(chk)
+    sw("x3", "CNT", off=o)
+    li("x4", K_DEBOUNCE)
+    blt("x3", "x4", nok, "x5")
+    sw("x1", "CONF", off=o)
+    lab(nok)
+    lw("x1", "CONF", off=o)
+    beq("x1", "x0", keep)          # 못 봄: 마지막 칸 위치 유지 (UNVERIFIED)
+    li("x2", 1)
+    bne("x1", "x2", ap)
+    sw("x0", "PLACE", off=o)       # 확인대 위: 칸에서 빠짐
+    j(keep)
+    lab(ap)
+    sw("x1", "PLACE", off=o)       # 칸 위 배치
+    lab(keep)
+
+com("---- 3) 배송 대상, 현재 적재 상태 검사, 버튼 ----")
+find_target()
+board_check()
+k1done, k2done = L("k1d"), L("k2d")
+lw("x1", "KEY1")
+lw("x2", "LASTK1")
+beq("x1", "x2", k1done)
+sw("x1", "LASTK1")
+com("인계 버튼: 배송 중이고 현재 대상이 확인대 위일 때만 완료")
+lw("x1", "MODE")
+beq("x1", "x0", k1done)
+li("x2", 3)
+beq("x1", "x2", k1done)
+lw("x4", "TP")
+blt("x4", "x0", k1done, "x5")
+lw("x5", "CONF", "x4")
+li("x6", 1)
+bne("x5", "x6", k1done)
+sw("x6", "DELIV", "x4")
+sw("x0", "PLACE", "x4")
+event("D", "x4")
+lab(k1done)
+lw("x1", "KEY2")
+lw("x2", "LASTK2")
+beq("x1", "x2", k2done)
+sw("x1", "LASTK2")
+lw("x1", "MODE")
+m1, m2 = L("m1"), L("m2")
+bne("x1", "x0", m1)
+com("모드 버튼(적재 중): 누락 검사 후 출발")
+li("x9", 0)                       # 누락 수
+li("x2", 0)
+lw("x3", "ORDN")
+mul4("x3", "x3")
+ml, mn, md = L("ms"), L("msn"), L("msd")
+lab(ml)
+beq("x2", "x3", md)
+lw("x4", "ORDER", "x2")
+mul4("x4", "x4")
+lw("x5", "PLACE", "x4")
+bne("x5", "x0", mn)
+e("addi x9,x9,1")
+event("M", "x4")
+lab(mn)
+e("addi x2,x2,4")
+j(ml)
+lab(md)
+s_miss, s_bad = L("miss"), L("bad")
+bne("x9", "x0", s_miss)
+lw("x1", "BOARDOK")
+beq("x1", "x0", s_bad)
+li("x1", 1)
+sw("x1", "MODE")
+event("G")
+j(k2done)
+lab(s_bad)
+event("B")
+lab(s_miss)
+li("x1", 8)
+sw("x1", "ERRFLASH")
+j(k2done)
+lab(m1)
+li("x2", 1)
+bne("x1", "x2", m2)
+com("모드 버튼(배송 중): 픽업 모드. 픽업 화물을 현재 대상 바로 뒤에 끼움")
+lw("x1", "INJOB", off=4 * PI)
+bne("x1", "x0", k2done)
+lw("x1", "DELIV", off=4 * PI)
+bne("x1", "x0", k2done)
+lw("x1", "TP")
+blt("x1", "x0", k2done, "x5")
+lw("x2", "ORDN")                  # ORDER[ORDN] ... ORDER[TI+1] 을 한 칸씩 뒤로
+mul4("x2", "x2")
+lw("x3", "TI")
+e("addi x3,x3,4")
+sh, shd = L("sh"), L("shd")
+lab(sh)
+beq("x2", "x3", shd)
+lw("x4", "ORDER", "x2", -4)
+sw("x4", "ORDER", "x2")
+e("addi x2,x2,-4")
+j(sh)
+lab(shd)
+li("x4", PI)
+sw("x4", "ORDER", "x3")
+lw("x2", "ORDN")
+e("addi x2,x2,1")
+sw("x2", "ORDN")
+li("x1", 1)
+sw("x1", "INJOB", off=4 * PI)
+li("x1", 2)
+sw("x1", "MODE")
+li("x4", 4 * PI)
+event("Q", "x4")
+j(k2done)
+lab(m2)
+li("x2", 2)
+bne("x1", "x2", k2done)
+com("모드 버튼(픽업 중, 아직 안 실음): 픽업 취소")
+lw("x1", "PLACE", off=4 * PI)
+bne("x1", "x0", k2done)
+li("x2", 0)                       # ORDER 에서 픽업 화물 찾아 앞으로 당김
+lw("x3", "ORDN")
+mul4("x3", "x3")
+li("x6", PI)
+rl, rf, rd_ = L("rm"), L("rmf"), L("rmd")
+lab(rl)
+beq("x2", "x3", rd_)
+lw("x4", "ORDER", "x2")
+beq("x4", "x6", rf)
+e("addi x2,x2,4")
+j(rl)
+lab(rf)
+e("addi x3,x3,-4")
+sl, sld = L("sl"), L("sld")
+lab(sl)
+beq("x2", "x3", sld)
+lw("x4", "ORDER", "x2", 4)
+sw("x4", "ORDER", "x2")
+e("addi x2,x2,4")
+j(sl)
+lab(sld)
+lw("x2", "ORDN")
+e("addi x2,x2,-1")
+sw("x2", "ORDN")
+lab(rd_)
+sw("x0", "INJOB", off=4 * PI)
+li("x1", 1)
+sw("x1", "MODE")
+li("x4", 4 * PI)
+event("C", "x4")
+lab(k2done)
+
+com("---- 4) 자동 전환: 픽업 화물 적재 완료 -> 배송, 모두 배송 -> 종료 ----")
+find_target()
+board_check()
+a1, a2 = L("a1"), L("a2")
+lw("x1", "MODE")
+li("x2", 2)
+bne("x1", "x2", a1)
+lw("x3", "PLACE", off=4 * PI)
+beq("x3", "x0", a2)
+li("x1", 1)
+sw("x1", "MODE")
+li("x4", 4 * PI)
+event("L", "x4")
+j(a2)
+lab(a1)
+li("x2", 1)
+bne("x1", "x2", a2)
+lw("x4", "TP")
+bge("x4", "x0", a2, "x5")
+li("x1", 3)
+sw("x1", "MODE")
+event("F")
+lab(a2)
+
+com("---- 5) 화물별 상태 글자, 추천할 화물(NPEND) 고르기 ----")
+li("x1", -1)
+sw("x1", "NPEND")
+sw("x0", "DCOUNT")
+lw("x8", "MODE")
+lw("x9", "TP")
+for p in range(NP):
+    o = 4 * p
+    done = L("st")
+    nopad, noboard, setk, setw = L("stnp"), L("stnb"), L("stk"), L("stw")
+    lw("x1", "DELIV", off=o)
+    s = L("std")
+    beq("x1", "x0", s)
+    lw("x2", "DCOUNT")
+    e("addi x2,x2,1")
+    sw("x2", "DCOUNT")
+    li("x3", ord("D"))
+    j(done)
+    lab(s)
+    lw("x1", "CONF", off=o)
+    li("x2", 1)
+    bne("x1", "x2", nopad)
+    # 확인대 위
+    s2 = L("stm")
+    bne("x8", "x0", s2)
+    lw("x1", "INJOB", off=o)       # 적재 중: 이번 배송 화물이면 식별 -> 추천
+    beq("x1", "x0", setw)
+    j(setk)
+    lab(s2)
+    li("x2", o)
+    s3 = L("stt")
+    bne("x9", "x2", s3)
+    li("x3", ord("H"))             # 현재 대상이 확인대 위 -> 인계 대기
+    j(done)
+    lab(s3)
+    if p == PI:
+        li("x2", 2)
+        bne("x8", "x2", setw)
+        lw("x1", "PLACE", off=o)
+        bne("x1", "x0", setw)
+        j(setk)
+    j(setw)
+    lab(setk)
+    li("x3", ord("K"))
+    lw("x1", "NPEND")
+    bge("x1", "x0", done, "x2")
+    li("x1", o)
+    sw("x1", "NPEND")
+    j(done)
+    lab(setw)
+    li("x3", ord("W"))
+    j(done)
+    lab(nopad)
+    lw("x1", "PLACE", off=o)
+    beq("x1", "x0", noboard)
+    lw("x1", "CONF", off=o)
+    li("x3", ord("O"))
+    bne("x1", "x0", done)
+    li("x3", ord("U"))             # 칸 위였는데 태그가 안 보임 (가림)
+    j(done)
+    lab(noboard)
+    if p == PI:
+        li("x3", ord("-"))
+        li("x2", 2)
+        bne("x8", "x2", done)
+        li("x3", ord("Q"))
+    else:
+        li("x3", ord("N"))
+    lab(done)
+    sw("x3", "STATE", off=o)
+
+com("---- 6) 적재 위치 탐색 (테트리스 + 하차 순서 + 최소 이동) ----")
+for k, v in [("RREC", 0), ("RQ", -1), ("RQREC", 0), ("RMV", -1), ("CANDS", 0), ("BS", -1), ("BO", -1)]:
+    li("x1", v)
+    sw("x1", k)
+sdone = "search_done"
+lw("x1", "NPEND")
+blt("x1", "x0", sdone, "x2")
+sw("x0", "BS")                    # 0 = 빈자리 없음 (아래에서 -1 로 바뀜)
+li("x2", 2)
+sw("x2", "RMV")                   # 일단 실패로 두고 찾으면 고침
+occ_into("x16")
+com("공간만 보는 배치(비교용): 선호 순서 첫 빈자리")
+lw("x6", "PLBASE", "x1")
+lw("x7", "PLCNT", "x1")
+sp, spn, spd = L("sp"), L("spn"), L("spd")
+lab(sp)
+beq("x7", "x0", spd)
+lw("x8", "NULL", "x6")
+e("and x8,x8,x16")
+bne("x8", "x0", spn)
+sw("x6", "BS")                    # 임시로 기록 주소 저장, 아래에서 방해물 수로 바꿈
+j(spd)
+lab(spn)
+e("addi x6,x6,16")
+e("addi x7,x7,-1")
+j(sp)
+lab(spd)
+com("0개 이동: 빈자리 + 순차 하차 가능한 첫 배치 (선호 순서)")
+lw("x6", "PLBASE", "x1")
+lw("x7", "PLCNT", "x1")
+p0, p0n, p0d = L("p0"), L("p0n"), L("p0d")
+lab(p0)
+beq("x7", "x0", p0d)
+lw("x8", "CANDS")
+e("addi x8,x8,1")
+sw("x8", "CANDS")
+lw("x8", "NULL", "x6")
+e("and x8,x8,x16")
+bne("x8", "x0", p0n)
+sw("x6", "PLACE", "x1")
+check()
+sw("x0", "PLACE", "x1")
+beq("x27", "x0", p0n)
+sw("x6", "RREC")
+sw("x0", "RMV")
+j("blockers")
+lab(p0n)
+e("addi x6,x6,16")
+e("addi x7,x7,-1")
+j(p0)
+lab(p0d)
+com("1개 이동: 실린 화물 Q 하나를 옮겨서 되는 조합 중 Q 이동 거리 최소")
+li("x12", 1000)
+sw("x12", "BEST")
+li("x2", 0)                       # Q 번호*4
+ql, qn = L("ql"), L("qn")
+lab(ql)
+li("x12", 4 * NP)
+beq("x2", "x12", "blockers_or_fail")
+beq("x2", "x1", qn)
+lw("x3", "PLACE", "x2")           # Q 원래 자리
+beq("x3", "x0", qn)
+lw("x12", "DELIV", "x2")
+bne("x12", "x0", qn)
+lw("x12", "NULL", "x3")
+andn("x9", "x16", "x12", "x13")
+sw("x9", "OCCWO")
+lw("x4", "PLBASE", "x2")
+lw("x5", "PLCNT", "x2")
+qq, qqn, qqd = L("qq"), L("qqn"), L("qqd")
+lab(qq)
+beq("x5", "x0", qqd)
+beq("x4", "x3", qqn)
+lw("x12", "NULL", "x4")
+lw("x9", "OCCWO")
+e("and x13,x12,x9")
+bne("x13", "x0", qqn)
+or_("x10", "x9", "x12", "x13")
+sw("x10", "OCC2")
+lw("x11", "NULL", "x4", 8)        # 거리 = |행 차| + |열 차| (태그 칸 기준)
+lw("x12", "NULL", "x3", 8)
+e("sub x11,x11,x12")
+abs_into("x11", "x13")
+lw("x12", "NULL", "x4", 12)
+lw("x13", "NULL", "x3", 12)
+e("sub x12,x12,x13")
+abs_into("x12", "x13")
+e("add x11,x11,x12")
+lw("x12", "BEST")
+bge("x11", "x12", qqn, "x13")
+sw("x4", "PLACE", "x2")
+lw("x6", "PLBASE", "x1")
+lw("x7", "PLCNT", "x1")
+nl, nn, nd = L("nl"), L("nn"), L("nd")
+lab(nl)
+beq("x7", "x0", nd)
+lw("x8", "CANDS")
+e("addi x8,x8,1")
+sw("x8", "CANDS")
+lw("x8", "NULL", "x6")
+lw("x10", "OCC2")
+e("and x8,x8,x10")
+bne("x8", "x0", nn)
+sw("x6", "PLACE", "x1")
+check()
+sw("x0", "PLACE", "x1")
+beq("x27", "x0", nn)
+sw("x11", "BEST")
+sw("x6", "RREC")
+sw("x2", "RQ")
+sw("x4", "RQREC")
+li("x8", 1)
+sw("x8", "RMV")
+j(nd)
+lab(nn)
+e("addi x6,x6,16")
+e("addi x7,x7,-1")
+j(nl)
+lab(nd)
+sw("x3", "PLACE", "x2")           # Q 제자리로
+lab(qqn)
+e("addi x4,x4,16")
+e("addi x5,x5,-1")
+j(qq)
+lab(qqd)
+lab(qn)
+e("addi x2,x2,4")
+j(ql)
+
+lab("blockers_or_fail")
+lw("x8", "RMV")
+li("x9", 2)
+beq("x8", "x9", "search_fail")
+lab("blockers")
+com("비교: 공간만 본 배치 vs 최적 배치에서 순차 하차 때 막히는 화물 수")
+
+
+def blockers(recsym, outsym, with_move):
+    """outsym = N 을 recsym 배치에 (with_move 면 Q 도 옮겨) 놓았을 때 순차 하차에서 막히는 화물 수.
+    recsym 이 0 이면 -1. x1 = N*4. x5..x8, x20..x27 사용."""
+    done = L("bk")
+    li("x27", -1)
+    lw("x6", recsym)
+    beq("x6", "x0", done)
+    if with_move:
+        lw("x7", "RQ")
+        s = L("bkq")
+        blt("x7", "x0", s, "x8")
+        lw("x8", "RQREC")
+        lw("x5", "PLACE", "x7")
+        sw("x8", "PLACE", "x7")
+        lab(s)
+    sw("x6", "PLACE", "x1")
+    check(count=True)
+    sw("x0", "PLACE", "x1")
+    if with_move:
+        lw("x7", "RQ")
+        s = L("bkr")
+        blt("x7", "x0", s, "x8")
+        sw("x5", "PLACE", "x7")
+        lab(s)
+    lab(done)
+    sw("x27", outsym)
+
+
+lw("x1", "NPEND")
+blockers("BS", "BS", False)
+blockers("RREC", "BO", True)
+j(sdone)
+lab("search_fail")
+lw("x1", "NPEND")
+blockers("BS", "BS", False)
+li("x2", ord("Z"))                # 놓을 곳 없음: 픽업이면 PICKUP HOLD
+sw("x2", "STATE", "x1")
+lab(sdone)
+
+com("---- 7) 상태 바뀜 이벤트(오하차, 보류), 오류/대기 표시 ----")
+li("x9", 0)                       # 오류
+li("x10", 0)                      # 대기
+for p in range(NP):
+    o = 4 * p
+    s1, s2, s3, nw = L("tw"), L("tz"), L("tk"), L("tn")
+    lw("x1", "STATE", off=o)
+    lw("x2", "PREV", off=o)
+    sw("x1", "PREV", off=o)
+    li("x3", ord("W"))
+    bne("x1", "x3", s1)
+    li("x9", 1)
+    beq("x1", "x2", nw)
+    li("x4", o)
+    event("W", "x4")
+    j(nw)
+    lab(s1)
+    li("x3", ord("Z"))
+    bne("x1", "x3", s2)
+    li("x9", 1)
+    beq("x1", "x2", nw)
+    li("x4", o)
+    event("Z", "x4")
+    j(nw)
+    lab(s2)
+    for ch in "KHQ":
+        s = L("wt")
+        li("x3", ord(ch))
+        bne("x1", "x3", s)
+        li("x10", 1)
+        lab(s)
+    lab(nw)
+lw("x1", "BOARDOK")
+s = L("bok")
+bne("x1", "x0", s)
+li("x9", 1)
+lab(s)
+lw("x1", "ERRFLASH")
+s = L("efl")
+beq("x1", "x0", s)
+li("x9", 1)
+e("addi x1,x1,-1")
+sw("x1", "ERRFLASH")
+lab(s)
+sw("x9", "ERR")
+sw("x10", "WAITF")
+lw("x1", "CYCLE")
+sw("x1", "CYC1")
+
+com("---- 8) LED / HEX ----")
+s, s2 = L("le"), L("le2")
+li("x1", 0)
+beq("x9", "x0", s)
+lw("x1", "C_LEDALL")
+lab(s)
+sw("x1", "LEDR")
+li("x1", 256)                     # LEDG8 = 정상
+beq("x9", "x0", s2)
+li("x1", 0)
+lab(s2)
+lw("x2", "BLINK")
+li("x3", 1)
+e("sub x2,x3,x2")
+sw("x2", "BLINK")
+s3 = L("le3")
+beq("x10", "x0", s3)
+beq("x2", "x0", s3)
+e("addi x1,x1,254")               # LEDG7..1 깜빡임 = 사람 조작 대기
+lab(s3)
+sw("x1", "LEDG")
+li("x16", 16)                     # 꺼짐
+lw("x1", "MODE")
+e("addi x1,x1,1")
+sw("x1", "HEX", off=0)            # HEX7 = 모드 1 적재 2 배송 3 픽업 4 종료
+sw("x16", "HEX", off=4)
+lw("x1", "TP")
+s = L("ht")
+add_ok = L("hto")
+sw("x16", "HEX", off=8)
+blt("x1", "x0", s, "x2")
+lw("x2", "TAGID", "x1")
+sw("x2", "HEX", off=8)            # HEX5 = 현재 배송 대상 태그 ID
+lab(s)
+sw("x16", "HEX", off=12)
+lw("x1", "DCOUNT")
+sw("x1", "HEX", off=16)           # HEX3 = 배송 완료 수
+lw("x2", "ORDN")                  # HEX2..0 = 진행률 %
+e("add x2,x2,x2")
+e("add x2,x2,x2")
+e("add x2,x2,x2")
+e("add x2,x2,x1")
+mul4("x2", "x2")
+lw("x1", "PCT", "x2")
+for off, unit in [(20, 100), (24, 10)]:
+    lp, dn, bl = L("pc"), L("pcd"), L("pcb")
+    li("x3", 0)
+    li("x4", unit)
+    lab(lp)
+    blt("x1", "x4", dn, "x5")
+    e(f"addi x1,x1,{-unit}")
+    e("addi x3,x3,1")
+    j(lp)
+    lab(dn)
+    sw("x3", "HEX", off=off)
+    if off == 20:
+        e("add x6,x3,x0")
+        bne("x3", "x0", bl)
+        sw("x16", "HEX", off=off)
+        lab(bl)
+    else:
+        e("add x7,x3,x6")
+        bne("x7", "x0", bl)
+        sw("x16", "HEX", off=off)
+        lab(bl)
+sw("x1", "HEX", off=28)
+
+com("---- 9) PC 시리얼 한 프레임 (대시보드 규격은 host/PROTOCOL.md) ----")
+tw = L("txw")
+lab(tw)
+lw("x1", "TXCNT")
+bne("x1", "x0", tw)
+com("M: 실제 적재 지도 25칸")
+putc_imm("M")
+map_clear()
+for p in range(NP):
+    s = L("mm")
+    lw("x1", "PLACE", off=4 * p)
+    beq("x1", "x0", s)
+    lw("x2", "DELIV", off=4 * p)
+    bne("x2", "x0", s)
+    lw("x3", "LETTER", off=4 * p)
+    paint("x1", "x3")
+    lab(s)
+map_print()
+com("R: 추천 배치 25칸 + 이동 수(0/1, - 없음, Z 불가). 옮길 화물은 소문자")
+putc_imm("R")
+map_clear()
+s, s2 = L("rr"), L("rr2")
+lw("x1", "RREC")
+beq("x1", "x0", s)
+lw("x2", "NPEND")
+lw("x3", "LETTER", "x2")
+paint("x1", "x3")
+lw("x2", "RQ")
+blt("x2", "x0", s, "x4")
+lw("x1", "RQREC")
+lw("x3", "LOWER", "x2")
+paint("x1", "x3")
+lab(s)
+lw("x1", "MAPBUF")
+li("x12", 0)
+li("x14", 4 * N * N)
+lp = L("rp")
+lab(lp)
+lw("x11", "MAPBUF", "x12")
+putc("x11")
+e("addi x12,x12,4")
+bne("x12", "x14", lp)
+lw("x1", "RMV")
+li("x2", ord("-"))
+s = L("rmv")
+s3 = L("rmz")
+blt("x1", "x0", s, "x3")
+li("x2", ord("Z"))
+li("x3", 2)
+beq("x1", "x3", s)
+e("addi x2,x1,48")
+lab(s)
+putc("x2")
+putc_imm("\n")
+com("S: 모드, 대상, 배송 완료 수, 전체 수, 적재 검사(1/0), 오류(1/0)")
+putc_imm("S")
+lw("x1", "MODE")
+mul4("x1", "x1")
+lw("x2", "MODECH", "x1")
+putc("x2")
+lw("x1", "TP")
+li("x2", ord("-"))
+s = L("st")
+blt("x1", "x0", s, "x3")
+lw("x2", "LETTER", "x1")
+lab(s)
+putc("x2")
+for sym in ["DCOUNT", "ORDN", "BOARDOK", "ERR"]:
+    lw("x1", sym)
+    e("addi x1,x1,48")
+    putc("x1")
+putc_imm("\n")
+com("P: 화물별 상태 글자 (C X A B P 순)")
+putc_imm("P")
+for p in range(NP):
+    lw("x1", "STATE", off=4 * p)
+    putc("x1")
+putc_imm("\n")
+com("O: 배송 순서")
+putc_imm("O")
+lw("x2", "ORDN")
+li("x3", 0)
+mul4("x2", "x2")
+lp, dn = L("op"), L("opd")
+lab(lp)
+beq("x3", "x2", dn)
+lw("x4", "ORDER", "x3")
+mul4("x4", "x4")
+lw("x4", "LETTER", "x4")
+putc("x4")
+e("addi x3,x3,4")
+j(lp)
+lab(dn)
+putc_imm("\n")
+com("V: 탐색 후보 수, 걸린 사이클, 막히는 화물 수(공간만), 막히는 화물 수(최적)")
+putc_imm("V")
+lw("x1", "CANDS")
+printdec("x1")
+putc_imm(" ")
+lw("x1", "CYC1")
+lw("x2", "CYC0")
+e("sub x1,x1,x2")
+printdec("x1")
+for sym in ["BS", "BO"]:
+    putc_imm(" ")
+    s, s2 = L("vb"), L("vb2")
+    lw("x1", sym)
+    blt("x1", "x0", s, "x2")
+    printdec("x1")
+    j(s2)
+    lab(s)
+    putc_imm("-")
+    lab(s2)
+putc_imm("\n")
+com("T: 태그 원좌표 id,x,y; (보정용)")
+putc_imm("T")
+lw("x2", "COUNT")
+li("x3", MMIO["BLK"])
+lp, dn = L("tp"), L("tpd")
+lab(lp)
+beq("x2", "x0", dn)
+for k, sep in [(0, ","), (4, ","), (8, ";")]:
+    lw("x4", "NULL", "x3", k)
+    printdec("x4")
+    putc_imm(sep)
+e("addi x3,x3,16")
+e("addi x2,x2,-1")
+j(lp)
+lab(dn)
+putc_imm("\n")
+com("E: 이번 프레임 이벤트 (코드 + 화물 글자)")
+li("x2", 0)
+lw("x3", "EVN")
+lp, dn = L("ep"), L("epd")
+lab(lp)
+beq("x2", "x3", dn)
+putc_imm("E")
+lw("x4", "EVBUF", "x2")
+putc("x4")
+lw("x4", "EVBUF", "x2", 4)
+s = L("epn")
+beq("x4", "x0", s)
+putc("x4")
+lab(s)
+putc_imm("\n")
+e("addi x2,x2,8")
+j(lp)
+lab(dn)
+j("wait")
+
+
+# ---------------- 먼 분기 펼치기 + 출력 ----------------
+def relax(items):
+    """beq 범위(+-4 KB) 밖이면 'beq 이동; jal 건너뜀; 이동: jal 목표' 3명령으로 바꿈."""
+    while True:
+        pos, pc = {}, 0
+        for kind, t in items:
+            if kind == "l":
+                pos[t] = pc
+            elif kind == "i":
+                pc += 4
+        changed, out, pc = False, [], 0
+        for kind, t in items:
+            if kind == "i":
+                m = re.fullmatch(r"beq (\w+),(\w+),(\w+)", t)
+                if m and abs(pos[m.group(3)] - pc) > 4000:
+                    a, b, tgt = m.groups()
+                    take, skip = L("far"), L("farS")
+                    out += [("i", f"beq {a},{b},{take}"), ("i", f"jal x0,{skip}"), ("l", take),
+                            ("i", f"jal x0,{tgt}"), ("l", skip)]
+                    changed = True
+                    pc += 12
+                    continue
+                pc += 4
+            out.append((kind, t))
+        items = out
+        if not changed:
+            return items
+
+
+def build():
+    items = relax(A)
+    lines = []
+    for kind, t in items:
+        lines.append(f"{t}:" if kind == "l" else f"# {t}" if kind == "c" else f"    {t}")
+    src = "\n".join(lines) + "\n"
+    recs = asm.assemble(src)
+    used = {r["assembly"].split()[0].lower() for r in recs}
+    assert used <= {"add", "sub", "and", "addi", "lw", "sw", "beq", "jal"}, used
+    assert len(recs) <= 4096, len(recs)
+    labels = {}
+    pc = 0
+    for kind, t in items:
+        if kind == "l":
+            labels[t] = pc
+        elif kind == "i":
+            pc += 4
+    return src, [r["word"] for r in recs], labels
+
+
+SRC, CODE, LABELS = build()
+
+if __name__ == "__main__":
+    root = HERE.parent
+    (root / "sw/cargo.s").write_text(SRC, encoding="utf-8")
+    (root / "fpga").mkdir(exist_ok=True)
+    (root / "fpga/cargo.hex").write_text("".join(f"{w:08x}\n" for w in CODE), encoding="ascii")
+    (root / "fpga/cargo_data.hex").write_text("".join(f"{w:08x}\n" for w in M.words), encoding="ascii")
+    print(f"cargo.s {len(CODE)} 명령, DMEM {M.top} B, 배치 수 "
+          + " ".join(f"{PKGS[i][0]}={len(PL[i][0])}" for i in range(NP)))
