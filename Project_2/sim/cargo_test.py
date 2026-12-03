@@ -2,7 +2,8 @@
 """cargo_test.py - 생성된 RISC-V 기계어를 8명령 ISS 로 돌려 CARGO FIT 시연 시나리오 전체를 확인.
 
   python sim/cargo_test.py            # 시나리오 확인 (PASS / 실패 줄)
-  python sim/cargo_test.py --rtl      # + ModelSim RTL 비교용 프레임/기대 출력 생성 (sim/build/)
+  python sim/cargo_test.py --rtl 1000 # + RTL 비교용 프레임/기대 출력 생성 (sim/build/)
+  python sim/cargo_test.py --rtl-demo # 메인 픽업 시연 프레임/기대 출력 생성
 
 검사 기준은 독립적으로 짠 파이썬 탐색(oracle)과 규칙 검사(경계·충돌·순차 하차)다.
 """
@@ -32,6 +33,7 @@ class Board:
         self.pc = 0
         self.seq = 0
         self.blocks = []
+        self.sensor_error = False
         self.k = [0, 0]
         self.tx = bytearray()
         self.ledr = self.ledg = 0
@@ -48,7 +50,7 @@ class Board:
             io = (a >> 2) & 0x1FF
             if io == 0: return self.seq
             if io == 1: return len(self.blocks)
-            if io == 2: return 0
+            if io == 2: return int(self.sensor_error)
             if io in (3, 4): return self.k[io - 3] & 0xFF
             if io == 5: return self.cycle & MASK
             if io == 6: return 0
@@ -112,6 +114,7 @@ class Board:
 
     def frame(self, tags, key1=False, key2=False):
         """HuskyLens 한 프레임. tags = [(id, x, y)]. 반환: 이번 프레임 시리얼 줄들(dict)."""
+        self.sensor_error = False
         self.blocks = [(i, x, y, 30) for i, x, y in tags]
         self.k[0] += key1
         self.k[1] += key2
@@ -220,9 +223,6 @@ def cell_xy(r, c):
     return (G.XB[c] + G.XB[c + 1]) // 2, (G.YB[r] + G.YB[r + 1]) // 2
 
 
-PAD_XY = [(G.XB[5] + 25 + 35 * (i % 2), G.YB[0] + 15 + 35 * (i // 2)) for i in range(8)]
-
-
 def tags_on_board(p, rec):
     name, ids, shape, _ = G.PKGS[p]
     _, second, centered = G.parse(shape)
@@ -238,8 +238,15 @@ def tags_on_board(p, rec):
 
 
 def tags_on_pad(p, k=0):
-    ids = G.PKGS[p][1]
-    return [(i, *PAD_XY[(k + j) % len(PAD_XY)]) for j, i in enumerate(ids)]
+    _, ids, shape, _ = G.PKGS[p]
+    cells, second, centered = G.parse(shape)
+    if centered:
+        return [(ids[0], (G.PB[1] + G.PB[2]) // 2, G.YB[2 + k // 2 % 2])]
+    height = 1 + max(r for r, _ in cells)
+    row = k // 2 % (G.N - height + 1)
+    return [(tid, (G.PB[c] + G.PB[c + 1]) // 2,
+             (G.YB[row + dr] + G.YB[row + dr + 1]) // 2)
+            for tid, (dr, c) in zip(ids, [(0, 0), second])]
 
 
 def grid(rec_by_letter):
@@ -286,14 +293,14 @@ class World:
 
     def tick(self, n=G.K_DEBOUNCE, key1=False, key2=False):
         d = None
+        events = []
         for i in range(n):
             t = self.tags()
             d = self.b.frame(t, key1=key1 and i == 0, key2=key2 and i == 0)
             self.frames.append((t, key1 and i == 0, key2 and i == 0, d["raw"]))
             log.append(d["raw"])
-            if i == 0:
-                first = d
-        d["E"] = first["E"] + d["E"] if n > 1 else d["E"]
+            events.extend(d["E"])
+        d["E"] = events
         return d
 
 
@@ -502,23 +509,34 @@ def rec_from(p, rows):
     return next(r for r in recs(p) if r["mask"] == m)
 
 
-DEMO_LAYOUT = ["B.XXX",
-               "B.XCC",
-               "BBXCC",
-               ".AAA.",
+DEMO_LAYOUT = [".A.CC",
+               "BAXCC",
+               "BAX..",
+               "BBXXX",
                "....."]
 
 
 def run_demo_smart_pickup():
     """시연: C 를 내린 자리에 P 가 딱 들어가지만 그러면 다음 배송 X 를 못 꺼낸다.
-    RISC-V 가 X 를 옮기고 P 를 넣는 재배치를 찾는다. 픽업은 버튼 없이 P 를 확인대에 올리면 시작."""
+    RISC-V가 X를 옮기는 재배치를 찾고, P를 잠정 적재한 뒤 X만 옮겨 픽업을 완료한다."""
     w = World()
     deliv = [0] * NP
-    w.on = {p: rec_from(p, DEMO_LAYOUT) for p in ORDER0}
+    w.on = {p: rec_from(p, DEMO_LAYOUT) for p in ORDER0 if p != C}
+    w.tick()
+    d = w.tick(1, key2=True)
+    expect(d["S"][0] == "L" and "MC" in d["E"], f"[시연] C 누락 {d['S']} {d['E']}")
+    w.on[C] = rec_from(C, DEMO_LAYOUT)
     d = w.tick()
     expect(d["M"] == "".join(DEMO_LAYOUT) and d["S"][4] == "1", f"[시연] 적재 {d['M']} {d['S']}")
     d = w.tick(1, key2=True)
     expect("G" in d["E"], f"[시연] 출발 {d['E']}")
+    old_a = w.on.pop(A)
+    w.pad.append(A)
+    d = w.tick()
+    expect(d["P"][A] == "W" and "WA" in d["E"], f"[시연] A 오하차 {d['P']} {d['E']}")
+    expect(w.tick(1, key1=True)["S"][:4] == "DC04", "[시연] 오하차 중 인계 금지")
+    place_pkg(w, A, old_a)
+    w.tick()
     w.on.pop(C)
     w.pad.append(C)
     w.tick()
@@ -542,10 +560,14 @@ def run_demo_smart_pickup():
     w.pad.remove(P)
     d = w.tick(3)
     expect(d["P"][P] == "T" and d["R"] == exp_r, f"[시연] 옮기는 중 {d['P']} {d['R']}")
-    w.on[X] = qr                                  # X 를 먼저 옮김
-    d = w.tick()
-    expect(d["R"] == grid([("P", r)]) + "0", f"[시연] X 옮긴 뒤 추천 {d['R']}")
+    old_c = rec_from(C, DEMO_LAYOUT)
+    expect(r["mask"] == old_c["mask"], "[시연] P를 C가 빠진 자리에 놓고 X만 이동해야 함")
     place_pkg(w, P, r)
+    d = w.tick()
+    expect(d["S"][0] == "Q" and d["S"][4] == "0" and d["P"][P] == "J" and "LP" not in d["E"],
+           f"[시연] P가 길을 막으면 픽업 보류 {d['S']} {d['P']} {d['E']}")
+    expect(d["R"] == exp_r, f"[시연] P를 놓은 뒤에도 X 이동 추천 유지 {d['R']}")
+    w.on[X] = qr
     d = w.tick()
     expect("LP" in d["E"] and d["S"][:2] == "DX" and d["S"][4] == "1", f"[시연] P 적재 {d['S']} {d['E']}")
     for name in "XPAB":
@@ -581,6 +603,124 @@ def run_recognition():
     print(f"인식 검사: 배치 {n}개 (회전 포함)")
 
 
+def start_layout(rows=DEMO_LAYOUT):
+    w = World()
+    w.on = {p: rec_from(p, rows) for p in ORDER0}
+    w.tick()
+    return w
+
+
+def run_guard_regressions():
+    w = start_layout()
+    w.hidden.add(B)
+    d = w.tick(G.U_FRAMES + G.K_DEBOUNCE)
+    expect(d["P"][B] == "U" and "B" in d["M"], "미확인 상태에서도 마지막 위치 보존")
+    d = w.tick(1, key2=True)
+    expect(d["S"][0] == "L" and "MB" in d["E"], "미확인 화물이 있으면 출발 금지")
+    w.hidden.clear()
+    d = w.tick(1, key2=True)
+    expect(d["S"][0] == "L" and "MB" in d["E"], "복귀 위치가 아직 확정되지 않았으면 출발 금지")
+    w.tick()
+    expect("G" in w.tick(1, key2=True)["E"], "모두 다시 확인되면 출발 가능")
+
+    old_c = w.on.pop(C)
+    w.pad.append(C)
+    expect(w.tick()["P"][C] == "H", "C가 확인대에 있으면 인계 대기")
+    place_pkg(w, C, old_c)
+    d = w.tick(1, key1=True)
+    expect(d["S"][:4] == "DC04" and "DC" not in d["E"], "C를 돌려놓은 첫 프레임에서 인계 금지")
+    w.on.pop(C)
+    near_edge = (G.PB[0] + 1, G.YB[2])
+    for _ in range(G.K_DEBOUNCE):
+        d = w.b.frame(w.tags() + [(G.PKGS[C][1][0], *near_edge)])
+    expect(d["P"][C] != "H", "2x2 화물이 확인대에 걸치면 인계 금지")
+    w.pad.append(C)
+    w.tick()
+    expect("DC" in w.tick(1, key1=True)["E"], "정상 확인대 인계 가능")
+    w.pad.clear()
+    w.on.pop(X)
+    x_ids = G.PKGS[X][1]
+    straddled = [tags_on_pad(X)[0], (x_ids[1], *cell_xy(2, 4))]
+    for _ in range(G.K_DEBOUNCE):
+        d = w.b.frame(w.tags() + straddled)
+    d = w.b.frame(w.tags() + straddled, key1=True)
+    expect(d["P"][X] != "H" and "DX" not in d["E"], "X 태그가 화물칸과 확인대에 걸치면 인계 금지")
+    d = w.b.frame(w.tags() + tags_on_pad(X)[:1], key1=True)
+    expect("DX" not in d["E"], "X 태그 한 개만 보여도 인계 금지")
+
+    w = start_layout()
+    w.on[C] = rec_from(C, [".CC..", ".CC..", ".....", ".....", "....."])
+    d = w.tick()
+    expect(d["S"][4] == "0", "관측 점유가 겹치면 적재 배치 실패")
+    d = w.tick(1, key2=True)
+    expect(d["S"][0] == "L" and "B" in d["E"], "중첩된 배치에서 출발 금지")
+
+    w = start_layout()
+    w.tick(1, key2=True)
+    w.pad.append(P)
+    w.tick(20)
+    d = w.tick(1, key2=True)
+    expect(d["S"][0] == "D" and d["E"] == ["CP"], "P를 놓은 채 취소해도 자동 재진입 금지")
+    expect(w.tick()["S"][0] == "D", "확인대에 취소한 P가 남아도 배송 유지")
+    w.pad.clear()
+    w.tick()
+    w.pad.append(P)
+    expect("QP" in w.tick()["E"], "취소한 P를 뺐다 놓으면 자동 픽업")
+    w.on.pop(C)
+    w.pad.append(C)
+    w.tick()
+    expect("DC" not in w.tick(1, key1=True)["E"], "픽업 중에 KEY1을 눌러도 인계 금지")
+
+    w = start_layout()
+    w.tick(1, key2=True)
+    w.on.pop(C)
+    w.pad.append(C)
+    w.tick()
+    start = len(w.b.tx)
+    w.b.sensor_error = True
+    w.b.run()
+    w.b.k[0] += 1
+    w.b.run()
+    expect(w.b.tx[start:] == b"X\n" and w.b.ledr == 0x3FFFF and w.b.ledg == 0,
+           "센서 오류는 한 번만 보고하고 LED를 오류로 표시")
+    d = w.tick()
+    expect(d["S"][:4] == "DC04" and d["P"][C] == "H" and "DC" not in d["E"],
+           "센서 복구 시 오류 중의 KEY1 입력 폐기")
+    expect("DC" in w.tick(1, key1=True)["E"], "센서 복구 후에는 정상 인계")
+
+    hold = [".....", ".XXX.", "BXCC.", "BXCC.", "BBAAA"]
+    w = start_layout(hold)
+    expect("G" in w.tick(1, key2=True)["E"], "HOLD 배치는 처음에는 순차 하차 가능")
+    w.pad.append(P)
+    d = w.tick()
+    expect(d["S"][0] == "Q" and d["O"] == "CPXAB" and d["P"][P] == "Z" and "ZP" in d["E"],
+           "기존 한 개까지 옮겨도 불가능하면 픽업 보류")
+
+    w = start_layout(["B.XXX", "B.XCC", "BBXCC", ".AAA.", "....."])
+    w.tick(1, key2=True)
+    old_c = w.on.pop(C)
+    w.pad.append(C)
+    w.tick()
+    w.tick(1, key1=True)
+    w.pad[:] = [P]
+    w.tick()
+    _, r, q, qr = search(w.on, [C, X, P, A, B], [1, 0, 0, 0, 0], P)
+    original = next(pos for pos in recs(P) if pos["mask"] == old_c["mask"])
+    place_pkg(w, P, original)
+    d = w.tick()
+    expect(d["P"][P] == "J" and d["R"] == grid([("P", r), (NAMES[q].lower(), qr)]) + "1",
+           "다른 픽업 위치가 필요해도 추천을 계속 표시")
+    w.on.pop(P)
+    w.pad.append(P)
+    w.tick()
+    w.on[q] = qr
+    d = w.tick()
+    expect(d["R"] == grid([("P", r)]) + "0", "추천 이행 후 필요한 기존 화물 이동은 0개")
+    place_pkg(w, P, r)
+    expect("LP" in w.tick()["E"], "P를 확인대로 옮겨 수정하는 배치도 픽업 완료")
+    print("상태 판정 회귀 검사: 출발, 인계, 점유 중첩, 픽업 취소, 센서 복구, HOLD")
+
+
 if __name__ == "__main__":
     run_recognition()
     w3 = run_demo_smart_pickup()
@@ -589,10 +729,11 @@ if __name__ == "__main__":
     (HERE / "build").mkdir(exist_ok=True)
     (HERE.parent / "host" / "demo_pickup_log.txt").write_text("".join(f[3] for f in w2.frames), encoding="utf-8")
     w, steps_move = run_scenario()
-    _W = w
     out = HERE / "build"
     out.mkdir(exist_ok=True)
     (out / "cargo_iss_log.txt").write_text("".join(log), encoding="utf-8")
+    (HERE.parent / "host" / "demo_log.txt").write_text("".join(log), encoding="utf-8")
+    run_guard_regressions()
     print(f"1개 이동 탐색 프레임: {steps_move} 명령 (50 MHz, CPI~1.2 이면 약 {steps_move * 1.2 / 50e3:.1f} ms)")
     if fails:
         print(f"FAILED {len(fails)}")
@@ -614,9 +755,12 @@ def export_rtl(w, nframes):
         lines.append(s + " send_tags;")
         exp.append(raw)
     (out / "frames.vh").write_text("\n".join(lines) + "\n", encoding="ascii")
-    (out / "expect.txt").write_text("".join(exp), encoding="ascii", newline="")
+    (out / "expect.txt").write_bytes("".join(exp).encode("ascii"))
     print(f"RTL 프레임 {min(nframes, len(w.frames))}개 내보냄")
 
 
-if __name__ == "__main__" and "--rtl" in sys.argv:
-    export_rtl(_W, int(sys.argv[sys.argv.index("--rtl") + 1]))
+if __name__ == "__main__":
+    if "--rtl" in sys.argv:
+        export_rtl(w, int(sys.argv[sys.argv.index("--rtl") + 1]))
+    elif "--rtl-demo" in sys.argv:
+        export_rtl(w3, len(w3.frames))

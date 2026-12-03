@@ -2,7 +2,7 @@
 // W13_HUSKY.v 의 파서를 그대로 쓰고, 첫 블록 하나가 아니라 응답의 모든 BLOCK 을 모은다.
 //   1) POLL_CLKS 마다 55 AA 11 00 21 31 송신
 //   2) INFO(0x29) 로 블록 수 n 을 받고, BLOCK(0x2A) n 개를 받으면 한 번에 공개(seq+1)
-//   3) 공개 표는 다음 공개 전까지 고정 -> RISC-V 가 읽는 도중 값이 바뀌지 않는다
+//   3) 비공개 뱅크에 쓰고, 완전한 응답을 받은 뒤 뱅크/seq/count를 한 클럭에 갱신
 //   판단(좌표 -> 칸, 들어옴/빠짐)은 하지 않는다. 그건 RISC-V 프로그램이 한다.
 module husky_poll #(
     parameter integer CLOCK_HZ     = 50000000,
@@ -16,7 +16,7 @@ module husky_poll #(
     output wire        tx,
     output reg  [15:0] seq,       // 공개할 때마다 +1
     output reg  [3:0]  count,     // 공개된 블록 수 (0..8)
-    output reg         err,       // 마지막 요청이 실패했으면 1
+    output reg         err,       // 마지막 요청 실패 (다음 완전한 응답으로 해제)
     input  wire [2:0]  rd_blk,
     input  wire [1:0]  rd_fld,    // 0 ID, 1 X, 2 Y, 3 W
     output wire [15:0] rd_val
@@ -32,6 +32,9 @@ module husky_poll #(
     uart_rx #(.CLOCK_HZ(CLOCK_HZ), .BAUD_RATE(BAUD_RATE)) u_rx (
         .clk(clk), .reset(reset), .rx(rx), .data(rx_data), .valid(rx_valid), .frame_err(rx_err));
 
+    localparam [1:0] S_WAIT = 2'd0, S_TX = 2'd1, S_RX = 2'd2, S_PUB = 2'd3;
+    reg [1:0] st;
+
     // ---------------- frame parser (W13_HUSKY 와 동일) ----------------
     localparam [2:0] P_H0 = 3'd0, P_H1 = 3'd1, P_AD = 3'd2, P_LEN = 3'd3,
                      P_CMD = 3'd4, P_DAT = 3'd5, P_SUM = 3'd6;
@@ -43,7 +46,7 @@ module husky_poll #(
     always @(posedge clk) begin
         frame_ok  <= 1'b0;
         frame_bad <= 1'b0;
-        if (reset) begin
+        if (reset || st != S_RX) begin
             p_st <= P_H0;
         end else if (rx_err) begin
             frame_bad <= 1'b1;
@@ -55,7 +58,13 @@ module husky_poll #(
                 P_H1:  p_st <= (rx_data == 8'hAA) ? P_AD  : P_H0;
                 P_AD:  p_st <= (rx_data == 8'h11) ? P_LEN : P_H0;
                 P_LEN: begin p_len <= rx_data; p_cnt <= 8'd0; p_st <= P_CMD; end
-                P_CMD: begin p_cmd <= rx_data; p_st <= (p_len == 8'd0) ? P_SUM : P_DAT; end
+                P_CMD: begin
+                    p_cmd <= rx_data;
+                    if ((rx_data == 8'h29 || rx_data == 8'h2A) && p_len != 8'd10) begin
+                        frame_bad <= 1'b1;
+                        p_st      <= P_H0;
+                    end else p_st <= (p_len == 8'd0) ? P_SUM : P_DAT;
+                end
                 P_DAT: begin
                     pl    <= {rx_data, pl[79:8]};
                     p_cnt <= p_cnt + 8'd1;
@@ -71,10 +80,10 @@ module husky_poll #(
         end
     end
 
-    // ---------------- 블록 표: 받는 중(stg) / 공개(pub) ----------------
-    reg [15:0] stg [0:31];   // {blk, fld}
-    reg [15:0] pub [0:31];
-    assign rd_val = pub[{rd_blk, rd_fld}];
+    // ---------------- 블록 표: seq 하위 비트가 공개 뱅크 선택 ----------------
+    reg [15:0] blocks [0:63];    // {공개/수신 뱅크, blk, fld}
+    wire write_bank = ~seq[0];  // 수신 중에는 공개된 뱅크에 쓰지 않는다.
+    assign rd_val = ({1'b0, rd_blk} < count) ? blocks[{seq[0], rd_blk, rd_fld}] : 16'd0;
 
     function [7:0] req;
         input [2:0] i;
@@ -84,14 +93,15 @@ module husky_poll #(
         endcase
     endfunction
 
-    localparam [1:0] S_WAIT = 2'd0, S_TX = 2'd1, S_RX = 2'd2, S_PUB = 2'd3;
-    reg [1:0]  st;
     reg [2:0]  idx;
     reg [25:0] timer;
     reg        got_info;
-    reg [15:0] want, got;
-    reg [5:0]  k;
+    reg [3:0]  want, got;
     wire [2:0] wblk = got[2:0];
+    wire info_ready  = frame_ok && p_cmd == 8'h29;
+    wire block_ready = frame_ok && p_cmd == 8'h2A;
+    wire invalid_response = (info_ready && (got_info || pl[15:0] > 16'd8)) ||
+                            (block_ready && !got_info);
 
     always @(posedge clk) begin
         s_start <= 1'b0;
@@ -106,7 +116,7 @@ module husky_poll #(
 
                 S_TX: if (!s_start && !s_busy) begin
                     if (idx == 3'd6) begin
-                        timer <= 26'd0; got_info <= 1'b0; got <= 16'd0; st <= S_RX;
+                        timer <= 26'd0; got_info <= 1'b0; got <= 4'd0; st <= S_RX;
                     end else begin
                         s_data <= req(idx); s_start <= 1'b1; idx <= idx + 3'd1;
                     end
@@ -114,35 +124,28 @@ module husky_poll #(
 
                 S_RX: begin
                     timer <= timer + 26'd1;
-                    if (frame_ok && p_cmd == 8'h29) begin                 // INFO
-                        want     <= pl[15:0];
+                    if (frame_bad || invalid_response || timer == TIMEOUT_CLKS - 1) begin
+                        err <= 1'b1; timer <= 26'd0; st <= S_WAIT;  // 직전 정상 응답 유지
+                    end else if (info_ready) begin
+                        want     <= pl[3:0];
                         got_info <= 1'b1;
-                        if (pl[15:0] == 16'd0) begin k <= 6'd0; st <= S_PUB; end
-                    end else if (frame_ok && p_cmd == 8'h2A && got_info) begin  // BLOCK
-                        if (got < 16'd8) begin                            // 9번째부터는 버림
-                            stg[{wblk, 2'd0}] <= pl[79:64];               // ID
-                            stg[{wblk, 2'd1}] <= pl[15:0];                // X 중심 (0..319)
-                            stg[{wblk, 2'd2}] <= pl[31:16];               // Y 중심 (0..239)
-                            stg[{wblk, 2'd3}] <= pl[47:32];               // W
-                        end
-                        got <= got + 16'd1;
-                        if (got + 16'd1 == want) begin k <= 6'd0; st <= S_PUB; end
-                    end else if (frame_bad || timer == TIMEOUT_CLKS - 1) begin
-                        err <= 1'b1; timer <= 26'd0; st <= S_WAIT;        // 공개하지 않음
+                        if (pl[15:0] == 16'd0) st <= S_PUB;
+                    end else if (block_ready) begin
+                        blocks[{write_bank, wblk, 2'd0}] <= pl[79:64];  // ID
+                        blocks[{write_bank, wblk, 2'd1}] <= pl[15:0];   // X 중심 (0..319)
+                        blocks[{write_bank, wblk, 2'd2}] <= pl[31:16];  // Y 중심 (0..239)
+                        blocks[{write_bank, wblk, 2'd3}] <= pl[47:32];  // W
+                        got <= got + 4'd1;
+                        if (got + 4'd1 == want) st <= S_PUB;
                     end
                 end
 
-                // stg -> pub 한 칸씩 복사 (32클럭), 끝나면 count/seq 갱신
                 S_PUB: begin
-                    pub[k[4:0]] <= stg[k[4:0]];
-                    k <= k + 6'd1;
-                    if (k == 6'd31) begin
-                        count <= (want > 16'd8) ? 4'd8 : want[3:0];
-                        seq   <= seq + 16'd1;
-                        err   <= 1'b0;
-                        timer <= 26'd0;
-                        st    <= S_WAIT;
-                    end
+                    count <= want;
+                    seq   <= seq + 16'd1;
+                    err   <= 1'b0;
+                    timer <= 26'd0;
+                    st    <= S_WAIT;
                 end
             endcase
         end
