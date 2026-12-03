@@ -54,7 +54,7 @@
         line-height: 26px; font-weight: 800; }
   .badge { padding: 2px 8px; border-radius: 6px; font-size: 13px; font-weight: 600; background: var(--cell); }
   .b-O, .b-D { color: var(--ok); } .b-U, .b-K, .b-T, .b-H, .b-Q { color: var(--warn); } .b-W, .b-Z { color: var(--err); }
-  .b-D { text-decoration: none; } .b-J { color: var(--err); }
+  .b-D { text-decoration: none; } .b-J, .b-R, .b-Y { color: var(--err); }
   .cur td { background: color-mix(in srgb, var(--accent) 10%, transparent); }
   .stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   .stat { background: var(--cell); border-radius: 10px; padding: 8px 10px; }
@@ -68,6 +68,9 @@
   details summary { cursor: pointer; color: var(--muted); font-size: 13px; }
   #tags { width: 100%; max-width: 320px; background: var(--cell); border-radius: 8px; }
   .hint { color: var(--muted); font-size: 13px; }
+  #jobText { width: 100%; font: 13px/1.4 ui-monospace, Consolas, monospace; background: var(--cell); color: var(--ink);
+             border: 1px solid var(--line); border-radius: 8px; padding: 8px; resize: vertical; }
+  #jobOut.err { color: var(--err); }
 </style>
 </head>
 <body>
@@ -80,6 +83,7 @@
   <label><button id="btnReplay" type="button">로그 재생</button><input id="fileReplay" type="file" accept=".txt,.log" hidden></label>
   <button id="btnSave" disabled>로그 저장</button>
   <button id="btnRot">180° 회전</button>
+  <button id="btnBuzz">버저 A440</button>
 </header>
 <main>
   <div class="col">
@@ -98,6 +102,19 @@
   <div class="col">
     <div class="card">
       <div id="banner" class="banner">보드를 연결하세요</div>
+    </div>
+    <div class="card">
+      <h2>배송 리스트 → DE2 주입 <span class="hint" id="jobBoard"></span></h2>
+      <textarea id="jobText" rows="11" spellcheck="false" aria-label="배송 리스트"></textarea>
+      <div class="hint">형식: <code>적재 1: C X A B</code>(출발 적재) · <code>배송지: 5</code> · <code>1: C</code>(배송지별 하차, 적힌 순서대로) · 배송지 줄 사이 <code>적재 2: P</code> = 바로 앞 배송지에서 경유지 적재(P 한 개, 보드가 그 배송지 인계 뒤 스스로 멈춤) · 선택 <code>배치:</code> 다음 5줄 = 출발 전 배치.</div>
+      <div class="row" style="margin:8px 0">
+        <button id="btnJobSend" class="primary">보드에 주입</button>
+        <button id="btnJobScen">시나리오 txt</button>
+        <label><button id="btnJobOpen" type="button">리스트 열기</button><input id="fileJob" type="file" accept=".txt" hidden></label>
+        <button id="btnJobSave">리스트 저장</button>
+        <button id="btnJobDemo">시연 리스트</button>
+      </div>
+      <pre id="jobOut" class="hint" style="white-space:pre-wrap;margin:0"></pre>
     </div>
     <div class="card">
       <h2>배송 상태</h2>
@@ -126,6 +143,12 @@
         <summary>보정: 태그 원좌표 · 시리얼 원문</summary>
         <svg id="tags" viewBox="0 0 320 240"></svg>
         <div id="raw"></div>
+        <h2 style="margin-top:12px">어드민: 기준 배치로 카메라 보정</h2>
+        <div class="hint">12-03 사진 배치대로 화물을 놓고(확인대는 비움) 측정 → 보드에 적용(바로 반영, 전원을 끄면 사라짐) → 다시 측정해 확인. 계속 쓰려면 설정 복사 후 sw/cargo_gen.py 에 붙여 넣고 다시 빌드합니다.</div>
+        <div class="row" style="margin:8px 0">
+          <button id="btnCal">20프레임 측정</button><button id="btnCalApply" disabled>보드에 적용</button><button id="btnCalCopy" disabled>설정 복사</button>
+        </div>
+        <pre id="calOut" class="hint" style="white-space:pre-wrap;margin:0"></pre>
       </details>
     </div>
   </div>
@@ -138,7 +161,7 @@ const NAMES = "CXABP";
 const COLOR = n => getComputedStyle(document.documentElement).getPropertyValue("--c" + n).trim();
 const STATE = {
   N: "미적재", O: "적재됨", U: "미확인(가림)", K: "확인대 식별", T: "옮기는 중", H: "인계 대기", D: "배송 완료",
-  W: "오하차", Q: "픽업 대기", Z: "놓을 곳 없음", J: "재배치 필요", "-": "해당 없음"
+  W: "오하차", Q: "픽업 대기", Z: "놓을 곳 없음", J: "재배치 필요", Y: "먼저 빼기", R: "넘어감(되돌리기)", "-": "해당 없음"
 };
 const MODE = { L: "적재", D: "배송", Q: "픽업", F: "종료" };
 const EVENT = {
@@ -146,7 +169,9 @@ const EVENT = {
   M: p => [`누락 또는 미확인: ${p}의 적재 위치를 확인하세요`, "err"],
   B: () => ["출발 불가: 지금 배치로는 배송 순서대로 내릴 수 없음", "err"],
   W: p => [`오하차: ${p} 는 지금 배송 대상이 아님`, "err"],
+  J: p => [`넘어감: ${p} 는 다른 화물에 막혀 그렇게 드나들 수 없음 (원래 자리로 되돌리기)`, "err"],
   Z: p => [`${p} 놓을 곳 없음 (1개 이동까지 탐색)`, "err"],
+  A: p => [`재적재: ${p} 자리가 1개 이동으로는 없어 적재 모드로 돌아갑니다. 남은 화물을 꺼내 보드 추천대로 다시 싣습니다`, "err"],
   D: p => [`인계 완료: ${p}`, "ok"],
   Q: p => [`픽업 모드: ${p} 를 배송 순서에 추가`, ""],
   C: p => [`픽업 취소: ${p}`, ""],
@@ -158,7 +183,7 @@ let st = emptyFrame;
 const rawLog = [];
 const $ = id => document.getElementById(id);
 let source = "idle", health = "waiting", receiving = null, frameTimer = null;
-let live = null, switching = false, playback = 0, replaying = false;
+let live = null, switching = false, playback = 0, replaying = false, reloading = false;
 
 function banner(message, style) {
   $("banner").textContent = message;
@@ -184,6 +209,7 @@ function showSource() {
   $("btnReplay").disabled = switching;
   $("btnSave").textContent = source === "replay" ? "재생 로그 저장" : "실물 로그 저장";
   $("btnSave").disabled = !rawLog.length;
+  if (typeof calButtons === "function" && $("btnCalApply")) calButtons();
 }
 
 // ---------------- 화면 ----------------
@@ -281,15 +307,15 @@ function drawFloor() {
   let k = 0;
   NAMES.split("").forEach((n, i) => {
     const s = st.P[i];
-    if (!"KHWZ".includes(s)) return;
+    if (!"KHWZR".includes(s) || (s === "R" && st.M.includes(n))) return;
     const y = OY + 14 + k * 112;
     k++;
     svg("rect", { x: PADX + 14, y, width: PADW - 28, height: 96, rx: 12, fill: COLOR(n),
-                  stroke: s === "W" || s === "Z" ? "var(--err)" : "none", "stroke-width": 6 }, f);
+                  stroke: "WZR".includes(s) ? "var(--err)" : "none", "stroke-width": 6 }, f);
     const l = svg("text", { x: PADX + 40, y: y + 64, "font-size": 46, "font-weight": 800, fill: "#fff" }, f);
     l.textContent = n;
     const m = svg("text", { x: PADX + 92, y: y + 56, "font-size": 18, "font-weight": 700, fill: "#fff" }, f);
-    m.textContent = { K: "점선 자리로", H: st.S?.[0] === "Q" ? "픽업 처리 중" : "KEY1 인계", W: "오하차!", Z: "놓을 곳 없음" }[s];
+    m.textContent = { K: "점선 자리로", H: st.S?.[0] === "Q" ? "픽업 처리 중" : "KEY1 인계", W: "오하차!", Z: "놓을 곳 없음", R: "되돌리기" }[s];
   });
 }
 
@@ -315,7 +341,12 @@ function render() {
     let msg, cls = "ok";
     const wrong = NAMES.split("").find((x, i) => P[i] === "W");
     const hold = NAMES.split("").find((x, i) => P[i] === "Z");
-    if (wrong) { msg = `오하차! ${wrong} 는 지금 배송 대상이 아닙니다 (대상: ${t})`; cls = "err"; }
+    const jump = NAMES.split("").find((x, i) => P[i] === "R");
+    if (jump) { msg = `${jump} 는 다른 화물에 막혀 그렇게 드나들 수 없습니다. 원래 자리로 되돌리세요`; cls = "err"; }
+    else if (wrong) { msg = `오하차! ${wrong} 는 지금 배송 대상이 아닙니다 (대상: ${t})`; cls = "err"; }
+    else if (m === "Q" && P[NAMES.indexOf("P")] === "Y") {
+      msg = `P가 ${moved || "옮길 화물"}의 길을 막고 있습니다. P를 먼저 확인대로 빼세요`; cls = "err";
+    }
     else if (m === "Q" && P[NAMES.indexOf("P")] === "J") {
       if (mv === "1" && moved) {
         const same = [...st.M].every((cell, i) => (cell === "P") === (st.R[i] === "P"));
@@ -325,6 +356,11 @@ function render() {
       else msg = "현재 배치로는 픽업을 완료할 수 없습니다. P를 확인대로 옮기세요";
       cls = "err";
     }
+    else if (reloading && m === "L" && !(pend && (mv === "0" || mv === "1"))) {
+      const left = [...(st.O || "")].filter(c => P[NAMES.indexOf(c)] !== "D");
+      msg = `재적재: 남은 화물(${left.join(", ")})을 문 쪽부터 확인대를 거쳐 꺼낸 뒤, 늦게 내릴 것부터 (${[...left].reverse().join(" → ")}) 확인대에 올려 점선 자리로 · 다 실으면 KEY2`;
+      cls = "wait";
+    }
     else if (hold) { msg = `${hold} 를 놓을 곳이 없습니다 (PICKUP HOLD)`; cls = "err"; }
     else if (ok !== "1") { msg = "지금 배치로는 배송 순서대로 내릴 수 없습니다"; cls = "err"; }
     else if (m === "F") msg = "모든 배송 완료";
@@ -333,9 +369,9 @@ function render() {
     } else if (pend && mv === "0") { msg = `${pend} 를 점선 자리에 놓으세요`; cls = "wait"; }
     else if (m === "Q" && P[NAMES.indexOf("P")] === "O") { msg = "픽업 완료를 위해 나머지 화물의 태그가 보이는지 확인하세요"; cls = "wait"; }
     else if (m === "Q" && P.includes("H")) { msg = "픽업을 먼저 완료하거나 취소하세요"; cls = "wait"; }
-    else if (m === "Q") { msg = "픽업 화물 P 를 확인대에 올리세요"; cls = "wait"; }
+    else if (m === "Q") { msg = "경유지 적재: P 를 확인대에 올리세요"; cls = "wait"; }
     else if (P.includes("H")) { msg = `${t} 인계: KEY1 을 누르세요`; cls = "wait"; }
-    else if (m === "L") msg = "화물을 확인대에 올리면 놓을 자리를 계산합니다 · 다 실으면 KEY2 로 출발";
+    else if (m === "L") msg = `늦게 내릴 화물부터 확인대에 올리세요 (${[...(st.O || "")].reverse().join(" → ")}) · 다 실으면 KEY2 로 출발`;
     else msg = `${t} 를 내려 확인대에 올리세요`;
     banner(msg, cls);
   } else {
@@ -358,7 +394,7 @@ function render() {
     const idx = order.indexOf(n);
     const cur = S && S[1] === n ? " class=\"cur\"" : "";
     return `<tr${cur}><td style="width:36px"><span class="sw" style="background:${COLOR(n)}">${n}</span></td>` +
-      `<td class="hint">${idx >= 0 ? (idx + 1) + "번째" : "-"}</td>` +
+      `<td class="hint">${idx < 0 ? "-" : stopOf[n] ? "배송지 " + stopOf[n] : (idx + 1) + "번째"}</td>` +
       `<td style="text-align:right"><span class="badge b-${s === "-" ? "x" : s}">${STATE[s] || s}</span></td></tr>`;
   }).join("");
   // 판단 수치
@@ -448,6 +484,7 @@ function handle(line) {
 
   const k = line[0], v = line.slice(1);
   if (k === "I") {
+    reloading = false;
     discardFrame("waiting");
     expectFrame();
     addLog("보드 시작: RISC-V 프로그램 실행", "ok");
@@ -458,7 +495,10 @@ function handle(line) {
     addLog("HuskyLens 응답 오류", "err");
     return;
   }
+  if (k === "K") { calAck(v); return; }
+  if (k === "J") { jobAck(v); return; }
   if (k === "M") {
+    flushSound();
     receiving = wire.M.test(v) ? { M: v } : null;
     return;
   }
@@ -470,6 +510,8 @@ function handle(line) {
     receiving[k] = v;
     if (k === "T") {
       if (health === "fault" || health === "stale") addLog("새 센서 프레임 수신", "ok");
+      if (cal.need) calFeed(receiving);
+      soundFeed(st, receiving);
       st = receiving;
       receiving = null;
       health = "fresh";
@@ -480,8 +522,11 @@ function handle(line) {
     return;
   }
   if (k === "E" && st.S && Object.hasOwn(EVENT, v[0])) {
+    if (v[0] === "A") reloading = true;           // 재적재 중: 다시 출발(G)하거나 보드가 새로 시작할 때까지
+    if (v[0] === "G") reloading = false;
     const [text, style] = EVENT[v[0]](v[1] || "");
     addLog(text, style);
+    if (EVSOUND[v[0]]) queueSound(EVSOUND[v[0]], v[1] || "", 1);
   }
 }
 
@@ -610,6 +655,416 @@ async function replay(text) {
     addLog("로그 재생 끝", "");
   }
 }
+
+// ---------------- 소리: 효과음 + 음성 안내 (노트북 스피커) ----------------
+// 보드가 보낸 상태가 바뀔 때만 울린다. 판단은 보드 몫, 여기서는 P·M·R 줄 변화를 소리로 바꿀 뿐.
+let actx = null;
+function tones(seq, type = "square") {           // seq: [[Hz, 초], ...]
+  actx ??= new AudioContext();
+  let t = actx.currentTime + 0.02;
+  for (const [hz, sec] of seq) {
+    const o = actx.createOscillator(), g = actx.createGain();
+    o.type = type;
+    o.frequency.value = hz;
+    g.gain.setValueAtTime(0.12, t);
+    g.gain.setValueAtTime(0.12, t + sec - 0.01);
+    g.gain.linearRampToValueAtTime(0, t + sec);  // 끝에서 딸깍 소리 방지
+    o.connect(g).connect(actx.destination);
+    o.start(t);
+    o.stop(t + sec);
+    t += sec + 0.03;
+  }
+}
+function say(text) {
+  if (!("speechSynthesis" in window)) return;
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = "ko-KR";
+  speechSynthesis.cancel();
+  speechSynthesis.speak(u);
+}
+// [우선순위, 효과음, 음성]. 한 프레임에 여러 개면 가장 높은 것 하나만 (경고 30 > 종료 25 > 완료 20 > 안내 10, 보드 E 줄 +1).
+const UP = [[523, .08], [659, .08], [784, .08], [1047, .16]];
+const SOUND = {
+  seen:    [10, [[660, .08], [880, .08]], () => "새로운 택배가 인식되었습니다"],
+  pickup:  [10, UP, () => "새로운 택배가 인식되었습니다. 신규 픽업, 추천 위치를 확인하세요"],
+  cancel:  [10, [[784, .1], [523, .14]], () => "픽업 취소"],
+  depart:  [20, [[784, .1], [1047, .18]], () => "출발합니다"],
+  good:    [20, [[1047, .12], [1319, .22]], () => "올바른 위치에 적재되었습니다"],
+  handed:  [20, [[1319, .15], [1047, .25]], x => `택배 ${x} 인계 완료`],
+  loaded:  [20, [...UP, [1319, .25]], () => "재배치 완료, 픽업이 적재되었습니다"],
+  finish:  [25, [[523, .15], [659, .15], [784, .15], [1047, .2], [784, .12], [1047, .4]], () => "모든 배송이 완료되었습니다. 오늘도 수고하셨습니다"],
+  bad:     [30, [[1760, .1], [1760, .1], [1760, .1]], () => "주의! 택배 위치가 잘못되었습니다"],
+  missing: [30, [[220, .3], [196, .4]], x => `택배 ${x}가 실리지 않았습니다`],
+  jump:    [30, [[880, .2], [440, .3]], x => `택배 ${x}는 다른 택배를 넘을 수 없습니다. 원래 자리로 되돌려 주세요`],
+  takeout: [30, [[392, .18], [784, .18], [392, .18]], () => "픽업 택배가 길을 막습니다. 먼저 확인대로 빼 주세요"],
+  blocked: [30, [[220, .3], [196, .4]], () => "하차 순서상 불가능한 배치입니다"],
+  hold:    [30, [[220, .3], [196, .4]], () => "놓을 자리가 없습니다"],
+  reload:  [30, [[392, .18], [523, .18], [659, .18], [523, .3]], () => "한 개만 옮겨서는 자리가 없습니다. 남은 택배를 꺼내 추천대로 다시 실어 주세요"],
+  wrong:   [30, [[880, .25], [440, .25], [880, .25], [440, .25]], () => "잘못된 택배입니다. 다시 확인해 주세요"],
+  repos:   [30, [[392, .18], [784, .18], [392, .18], [784, .18]], () => "다음 배송 택배의 길이 막힙니다. 기존 택배를 옮겨 주세요"],
+};
+const EVSOUND = { G: "depart", M: "missing", B: "blocked", W: "wrong", J: "jump", D: "handed", Q: "pickup", Z: "hold", A: "reload", C: "cancel", L: "loaded", F: "finish" };
+let pending = null, sndTimer = null;
+function queueSound(name, x, bonus = 0) {
+  const pri = SOUND[name][0] + bonus;
+  if (!pending || pri > pending.pri) pending = { name, x, pri };
+}
+function flushSound() {                           // 다음 M 줄 또는 T 줄 0.15 초 뒤 (E 줄이 다 온 뒤)
+  clearTimeout(sndTimer);
+  if (!pending) return;
+  const [, seq, text] = SOUND[pending.name];
+  tones(seq, pending.pri >= 30 ? "square" : "sine");
+  say(text(pending.x));
+  pending = null;
+}
+// P 줄 변화(보드가 정한 화물 상태)만 소리로. 놓았을 때 좋고 나쁨도 보드의 S 줄 k(순차 하차)·e(오류) 값을 따른다.
+function soundFeed(prev, cur) {
+  clearTimeout(sndTimer);
+  sndTimer = setTimeout(flushSound, 150);
+  if (!prev.S) return;                            // 연결 직후 첫 프레임은 비교 대상 없음
+  const okNow = cur.S[4] === "1" && cur.S[5] === "0";
+  NAMES.split("").forEach((n, i) => {
+    const a = prev.P[i], b = cur.P[i];
+    if (a === b) return;
+    if (b === "K" && a !== "T") queueSound("seen", n);
+    else if (b === "J") queueSound("repos", n);
+    else if (b === "Y") queueSound("takeout", n);
+    else if ("KT".includes(a) && b === "O") queueSound(okNow ? "good" : "bad", n);
+  });
+  if (prev.S[5] === "0" && cur.S[5] === "1") queueSound("bad", "");
+}
+
+$("btnBuzz").onclick = () => tones([[440, .5]]);
+
+// ---------------- 어드민: 기준 배치로 카메라 보정 ----------------
+// 기준 배치 (12-03 사진). 칸 단위 좌표 [열, 행], 행 0 = 화면 위, 오른쪽 = 확인대·문.
+// 칸 가운데 태그 = +0.5, 2x2 중앙 태그(C, P) = 칸 교차점.
+// 태그 2개 화물은 어느 쪽이 어느 ID인지 사진으로 못 가리므로 양쪽 다 맞춰 보고 오차가 작은 쪽을 쓴다.
+const CAL_REF = {
+  map: "BB.CC" + ".B.CC" + "ABXXX" + "A.PPX" + "A.PPX",
+  tags: { 1: [4, 1], 2: [2.5, 2.5], 3: [4.5, 4.5], 4: [0.5, 2.5], 6: [0.5, 4.5], 5: [0.5, 0.5], 7: [1.5, 2.5], 8: [3, 4] },
+  pairs: [[2, 3], [4, 6], [5, 7]],
+  center: [1, 8],
+};
+const CAL_FRAMES = 20;
+const cal = { need: 0, pts: {}, M: [], text: "", words: null, orient: "", sent: null };
+let boardCal = null;                              // 보드가 K 줄로 알린 지금 보정값 { v: 27개, o: SWAP·FLIP_X·FLIP_Y }
+function calButtons() {
+  const b = $("btnCalApply");
+  b.disabled = !(live && cal.words && boardCal && boardCal.o === cal.orient);
+  b.title = !cal.words ? "먼저 측정하세요" : !live ? "실물 보드 연결 필요" : !boardCal ? "보드 K 줄을 아직 못 받음 (KEY0 리셋 또는 SW0 올렸다 내리기)"
+    : boardCal.o !== cal.orient ? "카메라 방향(SWAP/FLIP)이 보드와 달라 재빌드가 필요합니다" : "";
+}
+function calAck(v) {                              // K + 값 27개 + ; + SWAP FLIP_X FLIP_Y
+  const m = /^([\d,]+);([01]{3})$/.exec(v), vals = m ? m[1].split(",").map(Number) : [];
+  if (vals.length !== 27) return;
+  boardCal = { v: vals, o: m[2] };
+  if (cal.sent === vals.join()) { addLog("보드가 새 보정값을 적용했습니다 (K 줄 확인)", "ok"); cal.sent = null; }
+  else addLog(`보드 보정값: 행 경계 ${vals.slice(0, 6).join(",")} · 열 경계 ${vals.slice(6, 12).join(",")} · 확인대 끝 ${vals[24]}`, "");
+  calButtons();
+}
+function calFeed(frame) {
+  for (const e of frame.T.split(";").filter(Boolean)) {
+    const [id, x, y] = e.split(",").map(Number);
+    (cal.pts[id] ??= []).push([x, y]);
+  }
+  cal.M.push(frame.M);
+  if (--cal.need === 0) calReport();
+  else $("calOut").textContent = `측정 중… ${CAL_FRAMES - cal.need}/${CAL_FRAMES}`;
+}
+const median = a => { const s = [...a].sort((p, q) => p - q); return s[s.length >> 1]; };
+function lsq(P, k) {                              // 최소제곱 v = a*열 + b*행 + t
+  const N = [[0, 0, 0], [0, 0, 0], [0, 0, 0]], v = [0, 0, 0];
+  for (const p of P) {
+    const r = [p.g[0], p.g[1], 1];
+    for (let i = 0; i < 3; i++) { v[i] += r[i] * p.px[k]; for (let j = 0; j < 3; j++) N[i][j] += r[i] * r[j]; }
+  }
+  const det = m => m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+    + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+  const d = det(N);
+  return [0, 1, 2].map(c => det(N.map((row, i) => row.map((x, j) => j === c ? v[i] : x))) / d);
+}
+function calFit(seen) {                           // seen: {id: [x, y]}
+  let best = null;
+  for (let m = 0; m < 1 << CAL_REF.pairs.length; m++) {
+    const ref = { ...CAL_REF.tags };
+    CAL_REF.pairs.forEach(([a, b], i) => { if (m >> i & 1) [ref[a], ref[b]] = [ref[b], ref[a]]; });
+    const P = Object.keys(ref).filter(id => seen[id]).map(id => ({ id: +id, g: ref[id], px: seen[id] }));
+    if (P.length < 4) return null;
+    const fx = lsq(P, 0), fy = lsq(P, 1);
+    const at = (c, r) => [fx[0] * c + fx[1] * r + fx[2], fy[0] * c + fy[1] * r + fy[2]];
+    const err = P.map(p => Math.hypot(at(...p.g)[0] - p.px[0], at(...p.g)[1] - p.px[1]));
+    const rms = Math.sqrt(err.reduce((s, e) => s + e * e, 0) / err.length);
+    if (!best || rms < best.rms) best = { P, at, err, rms, fx, fy };
+  }
+  return best;
+}
+// 보드 펌웨어(cargo_gen.py)와 같은 방식: 화면 좌표를 (바꿈·뒤집기 뒤) 축 정렬 경계와 비교
+function calConsts(f) {
+  const swap = Math.abs(f.fy[0]) > Math.abs(f.fx[0]);
+  const cc = p => swap ? p[1] : p[0], rc = p => swap ? p[0] : p[1];
+  const flipX = cc(f.at(1, 2.5)) < cc(f.at(0, 2.5)), flipY = rc(f.at(2.5, 1)) < rc(f.at(2.5, 0));
+  const fc = p => flipX ? (swap ? 239 : 319) - cc(p) : cc(p);
+  const fr = p => flipY ? (swap ? 319 : 239) - rc(p) : rc(p);
+  const XB = [0, 1, 2, 3, 4, 5].map(k => Math.round(fc(f.at(k, 2.5))));
+  const YB = [0, 1, 2, 3, 4, 5].map(k => Math.round(fr(f.at(2.5, k))));
+  return { swap, flipX, flipY, XB, YB, XPAD: Math.round(fc(f.at(8, 2.5))), fc, fr };
+}
+function calCell(K, px, center) {                 // 펌웨어가 판정할 [행, 열], 칸 밖이면 null
+  const mid = B => [0, 1, 2, 3, 4].map(k => (B[k] + B[k + 1]) >> 1).concat(B[5]);
+  const XB = center ? mid(K.XB) : K.XB, YB = center ? mid(K.YB) : K.YB;
+  const x = K.fc(px), y = K.fr(px);
+  if (y < YB[0] || y >= YB[5] || x < XB[0] || x >= K.XB[5]) return null;
+  const idx = (B, v) => [1, 2, 3, 4].filter(k => v >= B[k]).length;
+  return [idx(YB, y), idx(XB, x)];
+}
+function calReport() {
+  const seen = {};
+  for (const id in cal.pts) seen[id] = [median(cal.pts[id].map(p => p[0])), median(cal.pts[id].map(p => p[1]))];
+  const missing = Object.keys(CAL_REF.tags).filter(id => !seen[id]);
+  const f = calFit(seen);
+  if (!f) { $("calOut").textContent = `태그가 부족합니다 (안 보임: ${missing.join(", ")}). 4개 이상 보여야 합니다.`; return; }
+  const K = calConsts(f);
+  const det = f.fx[0] * f.fy[1] - f.fx[1] * f.fy[0];
+  const pitch = Math.hypot(f.fx[0], f.fy[0]), tilt = Math.atan2(f.fy[0], f.fx[0]) * 180 / Math.PI;
+  const worst = f.P[f.err.indexOf(Math.max(...f.err))];
+  let hit = 0;
+  const rows = f.P.map(p => {
+    const center = CAL_REF.center.includes(p.id);
+    const want = center ? [Math.floor(p.g[1] - .5), Math.floor(p.g[0] - .5)] : [Math.floor(p.g[1]), Math.floor(p.g[0])];
+    const got = calCell(K, p.px, center), ok = got && got[0] === want[0] && got[1] === want[1];
+    hit += ok;
+    return `  ID${p.id} (${p.px.join(",")}) → 칸 ${got ? got[0] * 5 + got[1] : "밖"} / 기준 ${want[0] * 5 + want[1]} ${ok ? "OK" : "X"}`;
+  });
+  const boardM = cal.M[cal.M.length - 1], same = [...boardM].filter((c, i) => c === CAL_REF.map[i]).length;
+  const cfg = [
+    `# 카메라 보정 (${new Date().toLocaleString("ko-KR")}, 대시보드 어드민 실측, 태그 ${f.P.length}개, RMS ${f.rms.toFixed(1)} px)`,
+    `XB = [${K.XB.join(", ")}]`, `XPAD = ${K.XPAD}`, `YB = [${K.YB.join(", ")}]`,
+    `SWAP_XY = ${K.swap ? "True" : "False"}`, `FLIP_X = ${K.flipX ? "True" : "False"}`, `FLIP_Y = ${K.flipY ? "True" : "False"}`,
+  ].join("\n");
+  cal.text = cfg;
+  $("btnCalCopy").disabled = false;
+  const mid2 = B => [0, 1, 2, 3, 4].map(k => (B[k] + B[k + 1]) >> 1).concat(B[5]);
+  const pb = k => K.XB[5] + Math.floor((K.XPAD - K.XB[5]) * k / 3);   // cargo_gen.py 의 PB 와 같은 식
+  cal.words = [...K.YB, ...K.XB, ...mid2(K.YB), ...mid2(K.XB), K.XPAD, pb(1), pb(2)].map(w => Math.max(0, Math.min(4095, w)));
+  cal.orient = [K.swap, K.flipX, K.flipY].map(Number).join("");
+  calButtons();
+  $("calOut").textContent = [
+    `태그 ${f.P.length}/8${missing.length ? " (안 보임: " + missing.join(", ") + ")" : ""} · 오차 RMS ${f.rms.toFixed(1)} px, 최대 ${Math.max(...f.err).toFixed(1)} px (ID${worst.id}) · 한 칸 ${pitch.toFixed(1)} px · 열 방향 ${tilt.toFixed(1)}°`,
+    det < 0 ? "경고: 기준 배치와 화면이 거울상입니다. 배치나 카메라 방향을 확인하세요 (X·B 회전 인식이 틀어집니다)." : "",
+    `새 보정값으로 펌웨어 칸 판정: ${hit}/${f.P.length} 일치`, ...rows,
+    `보드 M 줄(지금 굽힌 보정값)과 기준 배치: ${same}/25 칸 일치`,
+    `  기준 ${CAL_REF.map.match(/.{5}/g).join(" ")}`, `  보드 ${boardM.match(/.{5}/g).join(" ")}`,
+    "", cfg,
+  ].filter(s => s !== "").join("\n");
+}
+$("btnCal").onclick = () => {
+  if (!st.S) { $("calOut").textContent = "보드 프레임이 들어올 때 측정하세요."; return; }
+  Object.assign(cal, { need: CAL_FRAMES, pts: {}, M: [] });
+  $("btnCalCopy").disabled = true;
+  $("calOut").textContent = `측정 중… 0/${CAL_FRAMES}`;
+};
+$("btnCalApply").onclick = async () => {        // cal_rx 줄: K + 값 27개(16진 3자리) + 줄바꿈
+  if (!live || !cal.words) return;
+  const line = "K" + cal.words.map(w => w.toString(16).toUpperCase().padStart(3, "0")).join("") + "\n";
+  const w = live.port.writable.getWriter();
+  try { await w.write(new TextEncoder().encode(line)); } finally { w.releaseLock(); }
+  cal.sent = cal.words.join();
+  addLog("보정값을 보드로 보냈습니다 - K 줄 확인 대기", "");
+  setTimeout(() => { if (cal.sent) addLog("보드 K 줄 확인이 없습니다 (RS-232 RX 선, SW0 확인)", "err"); }, 2000);
+};
+$("btnCalCopy").onclick = () => navigator.clipboard.writeText(cal.text).then(() => addLog("보정 설정을 복사했습니다", "ok"));
+
+// ---------------- 배송 리스트 (작업 지시서) -> 보드 J 줄 ----------------
+// 여기서는 입력 형식을 검사하고 J 값으로 바꿀 뿐이다. 어디에 싣고 어떻게 재배치할지는 보드(RISC-V)가 정한다.
+const JOB_DEMO = `# CARGO FIT 배송 리스트 - 시연: 배송지 1 하차 뒤 경유지에서 P 적재 -> X 재배치
+배송지: 5
+적재 1: C X A B
+1: C
+적재 2: P
+2: X
+3: P
+4: A
+5: B
+배치:
+.A.CC
+BAXCC
+BAX..
+BBXXX
+.....`;
+let job = null, jobSent = null, stopOf = {};
+const letters = s => (s.toUpperCase().match(/[CXABP]/g) || []).join("");
+
+function parseJob(text) {
+  const j = { load: null, nstops: null, stops: [], layout: null };
+  const lines = text.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i].replace(/#.*/, "").trim();
+    let m;
+    if (!line) continue;
+    if ((m = line.match(/^적재\s*(\d+)\s*(?:차)?\s*[:：]\s*(.*)$/)) && +m[1] >= 2) {   // 경유지 적재: 바로 앞 배송지에서
+      if (+m[1] !== 2) throw new Error(`${i + 1}번째 줄: 경유지 적재는 한 번(적재 2)만 됩니다 - 보드 픽업 칸이 P 하나뿐`);
+      if (!j.stops.length) throw new Error(`${i + 1}번째 줄: '적재 2'는 그 적재를 하는 배송지 줄 다음에 적으세요`);
+      j.stops[j.stops.length - 1].pick += letters(m[2]);
+    } else if ((m = line.match(/^(?:적재\s*1?\s*(?:차)?|쉬핑\s*리스트|쉬핑|shipping)\s*[:：]\s*(.*)$/i))) j.load = letters(m[1]);
+    else if ((m = line.match(/^배송지\s*(?:수)?\s*[:：]\s*(\d+)$/))) j.nstops = +m[1];
+    else if ((m = line.match(/^(?:배송지\s*)?(\d+)\s*[:：.)]\s*(.*)$/))) {
+      const k = m[2].search(/픽업|\+/);
+      j.stops.push({ no: +m[1], drop: letters(k < 0 ? m[2] : m[2].slice(0, k)), pick: k < 0 ? "" : letters(m[2].slice(k)) });
+    } else if (/^배치\s*[:：]?$/.test(line)) {
+      j.layout = lines.slice(i + 1, i + 6).map(l => l.replace(/\s+/g, "").toUpperCase());
+      i += 5;
+    } else throw new Error(`${i + 1}번째 줄을 알 수 없습니다: ${line}`);
+  }
+  const err = [];
+  if (!j.load) err.push("'적재:' 줄이 없습니다");
+  else if (new Set(j.load).size !== j.load.length) err.push("적재 리스트에 같은 화물이 두 번 있습니다");
+  if (!j.stops.length) err.push("배송지 줄(예 '1: C')이 없습니다");
+  j.stops.forEach((s, i) => { if (s.no !== i + 1) err.push(`배송지 번호는 1부터 차례로 (${i + 1} 자리에 ${s.no})`); });
+  if (j.nstops !== null && j.nstops !== j.stops.length) err.push(`배송지 수 ${j.nstops} ≠ 배송지 줄 ${j.stops.length}개`);
+  j.final = j.stops.map(s => s.drop).join("");
+  const picks = j.stops.flatMap(s => [...s.pick].map(c => [c, s.no]));
+  if (picks.some(([c]) => c !== "P")) err.push("경유지 적재 화물은 P만 됩니다 (보드에 픽업용으로 등록된 화물)");
+  if (picks.length > 1) err.push("경유지 적재는 한 번, P 하나만 됩니다");
+  j.pick = picks.length ? picks[0][1] : 0;
+  const load = j.load || "";
+  if (j.pick && load.includes("P")) err.push("P를 처음부터 싣는다면 픽업 없이 적재 리스트에만 적으세요");
+  for (const c of new Set(j.final + load + (j.pick ? "P" : ""))) {
+    const n = [...j.final].filter(x => x === c).length;
+    if (n !== 1) err.push(`${c} 하차가 ${n}번입니다 (한 번이어야 함)`);
+    else if (!load.includes(c) && !(j.pick && c === "P")) err.push(`${c}는 적재 리스트에도 픽업에도 없습니다`);
+  }
+  if (j.pick) {
+    const dropAt = j.stops.find(s => s.drop.includes("P"))?.no;
+    if (dropAt && dropAt <= j.pick) err.push(`P는 픽업(배송지 ${j.pick})보다 뒤 배송지에서 내려야 합니다`);
+    if (!j.stops.slice(0, j.pick).some(s => s.drop)) err.push("경유지 적재 전에 하차가 한 건은 있어야 합니다 (보드는 인계 건수로 경유지를 압니다)");
+  }
+  if (j.layout) {
+    if (j.layout.some(r => !/^[.CXABP]{5}$/.test(r))) err.push("배치는 5줄 × 5칸 ('.' 또는 화물 글자)");
+    else if ([...new Set(j.layout.join("").replace(/\./g, ""))].sort().join("") !== [...load].sort().join(""))
+      err.push("배치에 있는 화물과 적재 리스트가 다릅니다");
+  }
+  if (err.length) throw new Error(err.join("\n"));
+  j.init = j.pick ? j.final.replace("P", "") : j.final;
+  j.pins = j.pick ? j.final.indexOf("P") : 0;
+  j.pstop = j.pick ? j.stops.slice(0, j.pick).map(s => s.drop).join("").length : 0;   // 인계 몇 건 뒤 경유지 적재
+  j.words = [j.init.length, ...[...j.init].map(c => NAMES.indexOf(c)), ...Array(5 - j.init.length).fill(0),
+             j.pins, j.pick ? 1 : 0, j.pstop, ...Array(18).fill(0)];
+  j.ack = `${j.init},${j.pins}${j.pick ? 1 : 0}${j.pstop}`;   // 보드가 돌려보낼 J 줄
+  return j;
+}
+
+function jobCheck() {
+  const out = $("jobOut");
+  try { localStorage.setItem("cargoJob", $("jobText").value); } catch (e) {}
+  try {
+    job = parseJob($("jobText").value);
+    const pk = job.pick ? `, 인계 ${job.pstop}건 뒤(배송지 ${job.pick}) 경유지에서 P 적재 → ${job.pins + 1}번째 하차` : ", 경유지 적재 없음";
+    out.className = "hint";
+    out.textContent = `배송지 ${job.stops.length}곳 · 화물 ${job.final.length}건 · 출발 적재 ${job.init.length}건${pk}\n` +
+      `보드 배송 순서: ${[...job.final].join(" → ")}`;
+  } catch (e) {
+    job = null;
+    out.className = "hint err";
+    out.textContent = e.message;
+  }
+}
+
+function jobAck(v) {                              // 보드가 지금 쓰는 배송 리스트: 순서 글자 , PINS PALLOW PSTOP
+  const m = v.match(/^([CXABP]{1,5}),(\d)([01])(\d)$/);
+  if (!m) return;
+  $("jobBoard").textContent = `· 보드: ${m[1]}${m[3] === "1" ? (+m[2] ? `, P ${+m[2] + 1}번째` : ", P 현재 대상 뒤") : ", 픽업 없음"}` +
+    (+m[4] ? `, 인계 ${m[4]}건 뒤 경유지 P 적재` : "");
+  stopOf = {};
+  if (job && v === job.ack) job.stops.forEach(s => { for (const c of s.drop) stopOf[c] = s.no; });
+  if (jobSent) {
+    addLog(v === jobSent ? "배송 리스트 적용 확인: 보드가 새 배송을 시작했습니다" : `보드 배송 리스트가 보낸 것과 다릅니다 (${v} ≠ ${jobSent})`,
+           v === jobSent ? "ok" : "err");
+    jobSent = null;
+  }
+}
+
+function jobScenario(j) {
+  const pct = (d, n) => `${d}/${n}건 ${Math.floor(d * 100 / n)}%`;
+  const L = [];
+  L.push("CARGO FIT 배송 시나리오", `만든 시각: ${new Date().toLocaleString("ko-KR")} (대시보드 배송 리스트에서 생성)`, "");
+  L.push("[배송 리스트]", `  출발 적재: ${[...j.init].join(", ")} (${j.init.length}건)`,
+         `  배송지 ${j.stops.length}곳, 화물 ${j.final.length}건`);
+  for (const s of j.stops)
+    L.push(`  배송지 ${s.no}: ${s.drop ? [...s.drop].join(", ") + " 하차" : "하차 없음"}${s.pick ? ` / 적재 2: ${s.pick} (경유지 적재)` : ""}`);
+  L.push(`  보드 배송 순서: ${[...j.final].join(" → ")}${j.pick ? ` (P는 인계 ${j.pstop}건 뒤 경유지 적재로 순서에 들어감)` : ""}`,
+         `  보드로 보내는 줄: J${j.words.map(w => w.toString(16).toUpperCase().padStart(3, "0")).join("")}`, "");
+  L.push("[0. 준비]", "  - DE2 SW0 내림, 대시보드 '보드 연결'",
+         `  - 대시보드 '보드에 주입' → 이벤트 '배송 리스트 적용 확인', 제목 옆 '보드: ${j.init}…' 확인`, "");
+  L.push("[1. 적재 1 - 출발 적재]");
+  if (j.layout) {
+    L.push("  - 아래 배치대로 화물칸에 놓는다 (대시보드 기준, 오른쪽 = 확인대·하차 문):");
+    for (const r of j.layout) L.push("      " + [...r].join(" "));
+    L.push("  - 대시보드 실제 지도가 같아지는지 확인");
+  } else {
+    L.push(`  - ${[...j.init].join(", ")}를 하나씩 확인대에 올린다 → 대시보드 점선(RISC-V 추천)대로 화물칸에 놓는다`,
+           "  - 화살표가 나오면 그 기존 화물을 먼저 옮긴다");
+  }
+  L.push("  - KEY2 → 출발 (EG). 빠진 화물이 있으면 누락 경고(EM), 순서대로 못 내리는 배치면 출발 불가(EB)", "");
+  let d = 0, n = j.init.length, step = 2;
+  for (const s of j.stops) {
+    L.push(`[${step++}. 배송지 ${s.no}]`);
+    for (const c of s.drop) {
+      d++;
+      L.push(`  - ${c}를 화물칸에서 꺼내 확인대에 → '인계 대기' 확인 → KEY1 (ED${c}, ${pct(d, n)})`);
+    }
+    if (s.pick) {
+      n++;
+      L.push(`  - 적재 2 (경유지): 인계 ${d}건이 끝나면 보드가 스스로 경유지 적재로 멈춘다 (EQ${s.pick}, 대시보드 '경유지 적재: P를 확인대에 올리세요')`,
+             "    · 이때는 KEY1 인계가 막힌다. 그만두려면 KEY2 (EC, 다시 안 멈춤)",
+             `  - ${s.pick}를 확인대에 올린다 (칸·각도 상관없이 태그만 보이면 됨), 배송 순서 ${[...j.final].join(" → ")}, ${pct(d, n)}`,
+             "    · 대시보드 추천을 본다: 점선 = P 자리, 화살표 = 먼저 옮길 기존 화물 (RISC-V가 최소 이동을 계산)",
+             "    · 이동 화물이 있으면 그 화물을 먼저 옮기고 P를 싣는다. P를 먼저 실으면 '재배치 필요'(J)로 보류된다",
+             `    · 픽업 적재 완료 (EL${s.pick}) → 배송 모드로 돌아감`,
+             "    · 1개 이동으로도 자리가 없으면 '놓을 곳 없음'(EZ): 픽업 보류");
+    }
+    L.push("");
+  }
+  L.push(`[끝] 모든 배송 완료 (EF), ${pct(d, n)}`, "",
+         "[막혔을 때]", "  - 보드 응답 없음: SW0 내림, KEY0 (배송 리스트는 KEY0 뒤에도 유지)",
+         "  - 태그가 튀면: 손을 빼고 1~2초 기다림 (가린 화물은 마지막 위치 유지)");
+  return L.join("\n") + "\n";
+}
+
+function download(name, text) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type: "text/plain;charset=utf-8" }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+$("jobText").value = (() => { try { return localStorage.getItem("cargoJob"); } catch (e) { return null; } })() || JOB_DEMO;
+$("jobText").oninput = jobCheck;
+$("btnJobDemo").onclick = () => { $("jobText").value = JOB_DEMO; jobCheck(); };
+$("btnJobSend").onclick = async () => {           // cal_rx 줄: J + 값 27개(16진 3자리) + 줄바꿈
+  jobCheck();
+  if (!job) return addLog("배송 리스트를 먼저 고치세요", "err");
+  if (!live || source !== "live") return addLog("보드를 먼저 연결하세요 (배송 리스트 주입)", "err");
+  const line = "J" + job.words.map(w => w.toString(16).toUpperCase().padStart(3, "0")).join("") + "\n";
+  const w = live.port.writable.getWriter();
+  try { await w.write(new TextEncoder().encode(line)); } finally { w.releaseLock(); }
+  jobSent = job.ack;
+  addLog(`배송 리스트를 보냈습니다: ${[...job.final].join("→")} - 보드 확인 대기`, "");
+  setTimeout(() => { if (jobSent) { addLog("보드 J 줄 확인이 없습니다 (RS-232 RX 선, SW0, 리스트 값 확인)", "err"); jobSent = null; } }, 2000);
+};
+$("btnJobScen").onclick = () => {
+  jobCheck();
+  if (job) download(`cargofit_scenario_${job.final}.txt`, jobScenario(job));
+};
+$("btnJobSave").onclick = () => download("cargofit_list.txt", $("jobText").value.replace(/\r?\n/g, "\r\n") + "\r\n");
+$("btnJobOpen").onclick = () => $("fileJob").click();
+$("fileJob").onchange = async e => {
+  const file = e.target.files[0];
+  e.target.value = "";
+  if (file) { $("jobText").value = await file.text(); jobCheck(); }
+};
+jobCheck();
 
 $("btnConnect").onclick = () => connect().catch(connectError);
 $("btnReplay").onclick = () => $("fileReplay").click();

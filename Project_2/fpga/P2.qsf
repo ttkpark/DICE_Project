@@ -8,6 +8,7 @@ set_global_assignment -name VERILOG_FILE ../rtl/P2_TOP.v
 set_global_assignment -name VERILOG_FILE ../rtl/husky_poll.v
 set_global_assignment -name VERILOG_FILE ../rtl/tx_fifo.v
 set_global_assignment -name VERILOG_FILE ../rtl/uart_rx.v
+set_global_assignment -name VERILOG_FILE ../rtl/cal_rx.v
 set_global_assignment -name VERILOG_FILE ../rtl/uart_tx.v
 set_global_assignment -name VERILOG_FILE ../../Project_1/Project1_R1p7_Update_20261112/rtl/CORE.v
 set_global_assignment -name VERILOG_FILE ../../Project_1/Project1_R1p7_Update_20261112/rtl/CONTROLLER.v
@@ -20,6 +21,7 @@ set_location_assignment PIN_G26 -to RESET_N
 set_location_assignment PIN_D25 -to SENSOR_RX
 set_location_assignment PIN_J22 -to SENSOR_TX
 set_location_assignment PIN_B25 -to UART_TXD
+set_location_assignment PIN_C25 -to UART_RXD
 set_location_assignment PIN_AE23 -to LEDR[0]
 set_location_assignment PIN_AF23 -to LEDR[1]
 set_location_assignment PIN_AB21 -to LEDR[2]

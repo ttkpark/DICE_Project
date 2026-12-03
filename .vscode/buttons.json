@@ -12,15 +12,15 @@
     "label": "DE2 CARGO FIT 굽기",
     "command": "& \"C:\\altera\\13.0sp1\\quartus\\bin\\quartus_pgm.exe\" -c \"USB-Blaster [USB-0]\" -m JTAG -o \"p;P2.sof\"",
     "cwd": "Project_2/fpga",
-    "description": "CARGO FIT(P2.sof)를 DE2 에 올림 — SW0 은 내려 둘 것",
+    "description": "현재 P2.sof(배송 리스트 J 주입 + 경유지 적재 + 확인대 칸 맞춤 없음, 12-03 18:07 재적재 포함 빌드)를 DE2 에 올림 — SW0 은 내려 둘 것",
     "group": "DE2",
     "lock": "usb-blaster",
     "confirm": "DE2 보드에 CARGO FIT(P2.sof)를 굽습니다. 진행할까요?"
   },
   {
     "label": "CARGO FIT 대시보드 열기",
-    "command": "Start-Process msedge \"file:///C:/Users/GH/Desktop/DICE_Project/Project_2/host/dashboard.html\"",
-    "description": "Edge 로 대시보드를 엶 → '보드 연결'에서 COM11 선택 (Web Serial)",
+    "command": "if (-not (Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue)) { Start-Process python -ArgumentList '-m','http.server','8765','--bind','127.0.0.1' -WorkingDirectory 'C:/Users/GH/Desktop/DICE_Project/Project_2/host' -WindowStyle Hidden; Start-Sleep 1 }; Start-Process msedge 'http://localhost:8765/dashboard.html'",
+    "description": "localhost:8765 로 대시보드를 엶 → '보드 연결'에서 COM 포트 선택",
     "group": "DE2"
   }
 ]

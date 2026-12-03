@@ -11,7 +11,7 @@ module tb_cargo;
     P2_TOP #(.SENSOR_BAUD_RATE(BAUD), .LOG_BAUD_RATE(BAUD), .POLL_CLKS(1500000),
              .TIMEOUT_CLKS(4000000), .DEBOUNCE_CLKS(4)) dut (
         .CLOCK_50(clk), .RESET_N(rst_n), .KEY1_N(key1_n), .KEY2_N(key2_n), .CPU_HOLD(hold),
-        .SENSOR_RX(s_rx), .SENSOR_TX(s_tx), .UART_TXD(txd), .LEDR(ledr), .LEDG(ledg),
+        .SENSOR_RX(s_rx), .SENSOR_TX(s_tx), .UART_TXD(txd), .UART_RXD(1'b1), .LEDR(ledr), .LEDG(ledg),
         .HEX0(h0), .HEX1(h1), .HEX2(h2), .HEX3(h3), .HEX4(h4), .HEX5(h5), .HEX6(h6), .HEX7(h7));
 
     wire [7:0] req_d, log_d; wire req_v, log_v, e1, e2;

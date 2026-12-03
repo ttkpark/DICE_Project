@@ -30,7 +30,7 @@ esac
 cd build
 cp ../../fpga/cargo.hex ../../fpga/cargo_data.hex .
 rm -f rtl_out.txt
-sources=(../../rtl/uart_rx.v ../../rtl/uart_tx.v ../../rtl/husky_poll.v ../../rtl/tx_fifo.v
+sources=(../../rtl/uart_rx.v ../../rtl/uart_tx.v ../../rtl/husky_poll.v ../../rtl/tx_fifo.v ../../rtl/cal_rx.v
     ../../rtl/P2_TOP.v "$P1/rtl/CORE.v" "$P1/rtl/CONTROLLER.v" ../tb_cargo.v)
 
 modelsim_tool() {

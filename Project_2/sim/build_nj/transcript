@@ -1,0 +1,4 @@
+# vsim -do {onerror {quit -f -code 1}; run -all; quit -f} -c -onfinish stop -quiet tb_cargo 
+# onerror {quit -f -code 1} 
+#  Warning: onerror command for use within macro
+#  run -all 

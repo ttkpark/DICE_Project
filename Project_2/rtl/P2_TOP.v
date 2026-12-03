@@ -17,7 +17,10 @@
 //         -2032 KEY2   모드 버튼 누른 횟수
 //         -2028 CYCLE  50 MHz 자유 카운터 (성능 측정)
 //         -2024 TXCNT  시리얼 FIFO 에 남은 바이트
+//         -2020 CALSEQ PC 보정값/배송 리스트(cal_rx) 공개마다 +1
+//         -2016 CALHDR 마지막으로 공개한 줄의 머리글자 (K 보정값, J 배송 리스트)
 //         -1792 + 16*i + {0,4,8,12}  블록 i 의 ID, X, Y, W
+//         -1664 + 4*k  PC 보정값 k (0..26: QB 12, QC 12, XPAD, PB1, PB2)
 //   쓰기  -1024 + 4*s  HEX 숫자 (s = 0 이 HEX7). 0..15 = 16진 글자, 16 이상 = 꺼짐
 //         -960         LEDR[17:0]
 //         -956         LEDG[8:1] (LEDG0 은 HuskyLens 갱신 표시로 회로가 씀)
@@ -40,6 +43,7 @@ module P2_TOP #(
     input  wire        SENSOR_RX,
     output wire        SENSOR_TX,
     output wire        UART_TXD,
+    input  wire        UART_RXD,      // PC -> 보정값 (cal_rx)
     output reg  [17:0] LEDR,
     output wire [8:0]  LEDG,
     output wire [6:0]  HEX0, HEX1, HEX2, HEX3, HEX4, HEX5, HEX6, HEX7
@@ -90,6 +94,12 @@ module P2_TOP #(
         .seq(h_seq), .count(h_cnt), .err(h_err),
         .rd_blk(io[4:2]), .rd_fld(io[1:0]), .rd_val(h_val));
 
+    // ---------------- PC 보정값 (판단 없음, 받은 값을 보여 줄 뿐) ----------------
+    wire [7:0]  c_seq, c_hdr;
+    wire [11:0] c_val;
+    cal_rx #(.CLOCK_HZ(CLOCK_HZ), .BAUD_RATE(LOG_BAUD_RATE)) u_cal (
+        .clk(clk), .reset(reset), .rx(UART_RXD), .seq(c_seq), .hdr(c_hdr), .rd_idx(io[4:0]), .rd_val(c_val));
+
     // ---------------- 버튼: 디바운스 후 누른 횟수 ----------------
     reg [1:0]  k_meta, k_sync, k_stable;
     reg [19:0] k_db [0:1];
@@ -129,7 +139,11 @@ module P2_TOP #(
             9'd4: io_q = {24'd0, k_cnt[1]};
             9'd5: io_q = cycle;
             9'd6: io_q = {22'd0, tx_cnt};
-            default: if (io[8:5] == 4'b0010) io_q = {16'd0, h_val};   // word 64..95
+            9'd7: io_q = {24'd0, c_seq};
+            9'd8: io_q = {24'd0, c_hdr};
+            default:
+                if (io[8:5] == 4'b0010)      io_q = {16'd0, h_val};   // word 64..95
+                else if (io[8:5] == 4'b0011) io_q = {20'd0, c_val};   // word 96..127
         endcase
     end
     assign rdata = is_io ? io_q : dmem_q;
