@@ -4,14 +4,14 @@ set_global_assignment -name TOP_LEVEL_ENTITY P2_TOP
 set_global_assignment -name STRATIX_DEVICE_IO_STANDARD "3.3-V LVTTL"
 set_global_assignment -name RESERVE_ALL_UNUSED_PINS "AS INPUT TRI-STATED"
 set_global_assignment -name RESERVE_ALL_UNUSED_PINS_NO_OUTPUT_GND "AS INPUT TRI-STATED"
-set_global_assignment -name VERILOG_FILE ../rtl/P2_TOP.v
-set_global_assignment -name VERILOG_FILE ../rtl/husky_poll.v
-set_global_assignment -name VERILOG_FILE ../rtl/tx_fifo.v
-set_global_assignment -name VERILOG_FILE ../rtl/uart_rx.v
-set_global_assignment -name VERILOG_FILE ../rtl/cal_rx.v
-set_global_assignment -name VERILOG_FILE ../rtl/uart_tx.v
-set_global_assignment -name VERILOG_FILE ../rtl/CORE.v
-set_global_assignment -name VERILOG_FILE ../rtl/CONTROLLER.v
+set_global_assignment -name VERILOG_FILE ../source/rtl/P2_TOP.v
+set_global_assignment -name VERILOG_FILE ../source/rtl/husky_poll.v
+set_global_assignment -name VERILOG_FILE ../source/rtl/tx_fifo.v
+set_global_assignment -name VERILOG_FILE ../source/rtl/uart_rx.v
+set_global_assignment -name VERILOG_FILE ../source/rtl/cal_rx.v
+set_global_assignment -name VERILOG_FILE ../source/rtl/uart_tx.v
+set_global_assignment -name VERILOG_FILE ../source/rtl/CORE.v
+set_global_assignment -name VERILOG_FILE ../source/rtl/CONTROLLER.v
 set_global_assignment -name SDC_FILE P2.sdc
 set_location_assignment PIN_N25 -to CPU_HOLD
 set_location_assignment PIN_N23 -to KEY1_N

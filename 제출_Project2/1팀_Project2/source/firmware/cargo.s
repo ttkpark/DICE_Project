@@ -1,4 +1,4 @@
-# cargo.s - CARGO FIT 엔진 (cargo_gen.py 가 만든 파일, 직접 고치지 말 것)
+# cargo.s - 스마트 화물 적재·인계 펌웨어 (cargo_gen.py 가 만든 파일, 직접 고치지 말 것)
 # P1 CORE 8개 명령만: add sub and addi lw sw beq jal
 start:
     lw x31,4(x0)
