@@ -1,37 +1,42 @@
 #!/usr/bin/env bash
-# 생성 -> ISS 검사 -> RTL 시리얼 출력 비교 (V 줄 사이클 수는 제외)
-#   bash sim/run_sim.sh [RTL 프레임 수, 기본 12]
-#   bash sim/run_sim.sh --demo
-#   bash sim/run_sim.sh --iss-only
-# PYTHON으로 Python 경로, MODELSIM으로 ModelSim 실행 파일 디렉터리 지정 가능
+# 저장된 HEX를 읽어 ISS 기능 검증, 무작위 배치 검사와 RTL 대조를 실행한다.
 set -euo pipefail
-cd "$(dirname "$0")"
-P1="$(pwd)/../../Project_1/Project1_R1p7_Update_20261112"
-if [[ -z ${PYTHON:-} ]]; then
-    if command -v python3 >/dev/null; then PYTHON=python3; else PYTHON=python; fi
-fi
-mode=${1:-12}
+
+sim_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+project="$(cd "$sim_dir/.." && pwd)"
+core="$project/../Project_1/Project1_R1p7_Update_20261112/rtl"
+build_dir="${BUILD_DIR:-$sim_dir/build}"
+python="${PYTHON:-python3}"
+mode="${1:---demo}"
+export PYTHONIOENCODING=utf-8
+
 if [[ $# -gt 1 ]] || ! [[ "$mode" == --iss-only || "$mode" == --demo || "$mode" =~ ^[1-9][0-9]*$ ]]; then
-    printf '사용법: bash sim/run_sim.sh [RTL 프레임 수 | --demo | --iss-only]\n' >&2
+    printf '사용법: bash sim/run_sim.sh [--demo | --iss-only | RTL 프레임 수]\n' >&2
     exit 2
 fi
-if [[ ! -f "$P1/tools/rv32i_assembler.py" ]]; then
-    printf 'Project_1 소스가 필요합니다. Project_1과 Project_2를 같은 저장소에 두세요.\n' >&2
-    exit 1
+
+mkdir -p "$build_dir"
+build_dir="$(cd "$build_dir" && pwd)"
+iss_args=(--build-dir "$build_dir")
+compare_args=(--build-dir "$build_dir" --compare-rtl)
+if [[ "$mode" =~ ^[1-9][0-9]*$ ]]; then
+    iss_args+=(--rtl "$mode")
+    compare_args+=(--partial)
+fi
+printf '[1/3] ISS 기능 검증\n'
+"$python" -u -B "$sim_dir/cargo_test.py" "${iss_args[@]}" | tee "$build_dir/iss.log"
+printf '[2/3] 무작위 초기 배치 24건 검증\n'
+"$python" -u -B "$sim_dir/random_layout_audit.py" | tee "$build_dir/random.log"
+if [[ "$mode" == --iss-only ]]; then
+    printf 'ISS 검증 완료. 결과 폴더: %s\n' "$build_dir"
+    exit 0
 fi
 
-export PYTHONIOENCODING=utf-8
-"$PYTHON" ../sw/cargo_gen.py
-case "$mode" in
-    --iss-only) "$PYTHON" cargo_test.py; exit ;;
-    --demo) "$PYTHON" cargo_test.py --rtl-demo ;;
-    *) "$PYTHON" cargo_test.py --rtl "$mode" ;;
-esac
-cd build
-cp ../../fpga/cargo.hex ../../fpga/cargo_data.hex .
+printf '[3/3] RTL 실행 및 ISS 출력 비교\n'
+cp "$project/fpga/cargo.hex" "$project/fpga/cargo_data.hex" "$build_dir/"
+sources=("$project/rtl/"*.v "$core/CORE.v" "$core/CONTROLLER.v" "$sim_dir/tb_cargo.v")
+cd "$build_dir"
 rm -f rtl_out.txt
-sources=(../../rtl/uart_rx.v ../../rtl/uart_tx.v ../../rtl/husky_poll.v ../../rtl/tx_fifo.v ../../rtl/cal_rx.v
-    ../../rtl/P2_TOP.v "$P1/rtl/CORE.v" "$P1/rtl/CONTROLLER.v" ../tb_cargo.v)
 
 modelsim_tool() {
     local name=$1
@@ -64,24 +69,10 @@ else
     if [[ ! -d work ]]; then
         "$vlib" work
     fi
-    "$vlog" -quiet +incdir+. "${sources[@]}"
+    "$vlog" -quiet -sv +incdir+. "${sources[@]}"
     "$vsim" -c -quiet -onfinish stop tb_cargo \
         -do 'onerror {quit -f -code 1}; run -all; quit -f' 2>&1 | tee rtl_sim.log
 fi
 
-if [[ ! -s rtl_out.txt ]]; then
-    printf 'RTL 시뮬레이션에서 시리얼 출력이 생성되지 않았습니다.\n' >&2
-    exit 1
-fi
-"$PYTHON" - <<'PY'
-import re
-strip = lambda t: re.sub(r"^(V\d+) \d+", r"\1 #", t, flags=re.M)
-exp, got = open("expect.txt").read(), open("rtl_out.txt", newline="").read()
-if strip(exp) == strip(got):
-    print(f"RTL == ISS ({len(got)} bytes) PASS")
-else:
-    e, g = strip(exp).splitlines(), strip(got).splitlines()
-    k = next((i for i, (a, b) in enumerate(zip(e, g)) if a != b), min(len(e), len(g)))
-    print(f"RTL 출력 불일치 {k}번째 줄: 기대 {e[k:k+1]} / RTL {g[k:k+1]} (기대 {len(e)}줄, RTL {len(g)}줄)")
-    raise SystemExit(1)
-PY
+"$python" -u -B "$sim_dir/cargo_test.py" "${compare_args[@]}" | tee compare.log
+printf '전체 검증 PASS. 결과 폴더: %s\n' "$build_dir"

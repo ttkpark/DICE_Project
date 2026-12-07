@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>CARGO FIT 대시보드</title>
+<title>스마트 화물 적재·인계 시스템</title>
 <style>
   :root {
     --bg: #f4f5f7; --panel: #ffffff; --ink: #1c2230; --muted: #6b7385; --line: #d9dde5;
@@ -75,8 +75,8 @@
 </head>
 <body>
 <header>
-  <h1>CARGO FIT</h1>
-  <span class="slogan">Pack Smart. Deliver Right. · RISC-V on DE2 + HuskyLens</span>
+  <h1>스마트 화물 적재·인계 시스템</h1>
+  <span class="slogan">DE2 RISC-V · HuskyLens</span>
   <span class="sp"></span>
   <span role="status"><span id="cdot" class="dot"></span><span id="cstat">연결 안 됨</span></span>
   <button id="btnConnect" class="primary">보드 연결</button>
@@ -91,7 +91,7 @@
       <h2>화물칸 5 × 5 (한 칸 30 mm) · 확인대 — 실제 위치와 추천 위치</h2>
       <svg id="floor" viewBox="0 0 860 560" role="img" aria-label="화물칸 지도"></svg>
       <div class="row hint">
-        <span>채운 칸 = 실제 위치(HuskyLens)</span><span>점선 = RISC-V 추천</span><span>화살표 = 먼저 옮길 화물</span>
+        <span>채운 칸 = 실물 태그 위치로 복원한 배치</span><span>점선 = RISC-V 추천</span><span>화살표 = 먼저 옮길 화물</span>
       </div>
     </div>
     <div class="card">
@@ -106,7 +106,7 @@
     <div class="card">
       <h2>배송 리스트 → DE2 주입 <span class="hint" id="jobBoard"></span></h2>
       <textarea id="jobText" rows="11" spellcheck="false" aria-label="배송 리스트"></textarea>
-      <div class="hint">형식: <code>적재 1: C X A B</code>(출발 적재) · <code>배송지: 5</code> · <code>1: C</code>(배송지별 하차, 적힌 순서대로) · 배송지 줄 사이 <code>적재 2: P</code> = 바로 앞 배송지에서 경유지 적재(P 한 개, 보드가 그 배송지 인계 뒤 스스로 멈춤) · 선택 <code>배치:</code> 다음 5줄 = 출발 전 배치.</div>
+      <div class="hint">형식: <code>적재 1: C X A B</code>(출발 적재) · <code>배송지: 5</code> · <code>1: A</code>(배송지별 하차, 적힌 순서대로) · 배송지 줄 사이 <code>적재 2: P</code> = 바로 앞 배송지에서 경유지 적재(P 한 개, 보드가 그 배송지 인계 뒤 스스로 멈춤) · 선택 <code>배치:</code> 다음 5줄 = 출발 전 배치.</div>
       <div class="row" style="margin:8px 0">
         <button id="btnJobSend" class="primary">보드에 주입</button>
         <button id="btnJobScen">시나리오 txt</button>
@@ -144,7 +144,7 @@
         <svg id="tags" viewBox="0 0 320 240"></svg>
         <div id="raw"></div>
         <h2 style="margin-top:12px">어드민: 기준 배치로 카메라 보정</h2>
-        <div class="hint">12-03 사진 배치대로 화물을 놓고(확인대는 비움) 측정 → 보드에 적용(바로 반영, 전원을 끄면 사라짐) → 다시 측정해 확인. 계속 쓰려면 설정 복사 후 sw/cargo_gen.py 에 붙여 넣고 다시 빌드합니다.</div>
+        <div class="hint">확인대가 오른쪽이 되도록 맞추고 위에서부터 <code>BB.CC / .B.CC / ABXXX / A.PPX / A.PPX</code>로 배치합니다. 확인대를 비운 뒤 측정 → 보드에 적용 → 다시 측정합니다. 적용값은 전원을 끄면 초기화됩니다.</div>
         <div class="row" style="margin:8px 0">
           <button id="btnCal">20프레임 측정</button><button id="btnCalApply" disabled>보드에 적용</button><button id="btnCalCopy" disabled>설정 복사</button>
         </div>
@@ -155,7 +155,7 @@
 </main>
 <script>
 "use strict";
-// 보드 설정과 같아야 하는 값 (sw/cargo_gen.py): 하차 문 방향, 화물 순서
+// 보드 설정과 같아야 하는 값: 하차 문 방향, 화물 순서
 const DOOR = "right";
 const NAMES = "CXABP";
 const COLOR = n => getComputedStyle(document.documentElement).getPropertyValue("--c" + n).trim();
@@ -214,9 +214,9 @@ function showSource() {
 
 // ---------------- 화면 ----------------
 const CS = 92, OY = 60, PADW = 3 * CS - 10;
-// 180도 회전 보기: 카메라 맞은편에 앉은 사람 기준. 칸 0 이 오른쪽 아래, 확인대가 왼쪽.
-let ROT = true;
-try { ROT = localStorage.getItem("cargoRot") !== "0"; } catch (e) {}
+// 기본은 카메라 기준. 180도 돌리면 칸 0이 오른쪽 아래에 오고 확인대가 왼쪽에 놓인다.
+let ROT = false;
+try { ROT = localStorage.getItem("shippingMapRotation") === "1"; } catch (e) {}
 let OX, PADX;
 function layout() { OX = ROT ? 30 + PADW + 40 : 30; PADX = ROT ? 30 : OX + 5 * CS + 40; }
 layout();
@@ -947,7 +947,7 @@ function parseJob(text) {
 
 function jobCheck() {
   const out = $("jobOut");
-  try { localStorage.setItem("cargoJob", $("jobText").value); } catch (e) {}
+  try { localStorage.setItem("shippingDeliveryJob", $("jobText").value); } catch (e) {}
   try {
     job = parseJob($("jobText").value);
     const pk = job.pick ? `, 인계 ${job.pstop}건 뒤(배송지 ${job.pick}) 경유지에서 P 적재 → ${job.pins + 1}번째 하차` : ", 경유지 적재 없음";
@@ -978,8 +978,8 @@ function jobAck(v) {                              // 보드가 지금 쓰는 배
 function jobScenario(j, demo) {
   const pct = (d, n) => `${d}/${n}건 ${Math.floor(d * 100 / n)}%`;
   const L = [];
-  L.push("CARGO FIT 배송 시나리오", `만든 시각: ${new Date().toLocaleString("ko-KR")} (대시보드 배송 리스트에서 생성)`, "");
-  L.push("[배송 리스트]", `  출발 적재: ${[...j.init].join(", ")} (${j.init.length}건)`,
+  L.push("스마트 화물 적재·인계 시스템 시연 조작표", `만든 시각: ${new Date().toLocaleString("ko-KR")} (대시보드 배송 리스트에서 생성)`, "");
+  L.push("[배송 리스트]", `  출발 화물: ${[...j.load].join(", ")} (${j.load.length}건)`,
          `  배송지 ${j.stops.length}곳, 화물 ${j.final.length}건`);
   for (const s of j.stops)
     L.push(`  배송지 ${s.no}: ${s.drop ? [...s.drop].join(", ") + " 하차" : "하차 없음"}${s.pick ? ` / 적재 2: ${s.pick} (경유지 적재)` : ""}`);
@@ -988,31 +988,25 @@ function jobScenario(j, demo) {
   L.push("[0. 준비]", "  - DE2 SW0 내림, 대시보드 '보드 연결'",
          `  - 대시보드 '보드에 주입' → 이벤트 '배송 리스트 적용 확인', 제목 옆 '보드: ${j.init}…' 확인`);
   if (demo) {
-    L.push("  - 확인대가 오른쪽에 오도록 화면 방향을 맞춘다. 화물칸과 확인대는 비워 둔다. '버저 A440'으로 효과음을 확인한다.", "",
-           "[1. 빈 화물칸에 B와 X 적재]",
-           "  - 오른쪽 출입구로 B부터, 그다음 X를 아래 지정 칸에 직접 싣는다. 확인대에 내려놓지 않고 통과한다.",
-           "  - 위에서부터, 왼쪽에서부터 1칸씩 센다. B는 2·3행 1열과 4행 1~2열, X는 2·3행 3열과 4행 3~5열에 놓는다.");
-    for (const row of j.layout) L.push("      " + [...row.replace(/[AC]/g, ".")].join(" "));
-    L.push("  - 실제 지도에 B와 X가 차례로 표시되는 것을 확인한다.", "",
-           "[2. A 적재 추천]",
-           "  - A를 확인대에 올린다. 왼쪽 위 가로 3칸에 점선이 뜨면 화면 기준 왼쪽 ID 4, 오른쪽 ID 6으로 A를 놓는다.", "",
-           "[3. C 누락 경고]",
-           "  - A·B·X가 실린 상태에서 KEY2. 출발이 막히고 C 누락 경고(EMC)가 뜬다.", "",
-           "[4. C 적재 추천과 출발]",
-           "  - C를 확인대에 올려 오른쪽 위 2×2 추천 점선을 확인한다. 점선 자리에 C를 싣고 적재됨을 확인한 뒤 KEY2로 출발(EG).", "",
-           "[5. C 인계와 자동 픽업 대기]",
-           "  - C를 확인대로 옮겨 '인계 대기' 확인 후 KEY1. C를 치운다.",
-           "  - 1/5건(20%)과 '경유지 적재: P를 확인대에 올리세요'를 확인한다(EDC, EQP).", "",
-           "[6. P를 먼저 적재]",
-           "  - P를 확인대에 올려 P 점선과 X 화살표를 확인한다. X는 둔 채 P를 C가 있던 곳에 놓는다.",
-           "  - 픽업이 보류되고 'P를 먼저 확인대로 빼세요'가 표시된다(P 상태 Y). 경고음과 음성을 확인한다.", "",
-           "[7. X 한 번 재배치]",
-           "  - P를 확인대로 빼고 X를 반시계 방향으로 90° 돌려 화살표 자리에 놓은 뒤 P를 다시 싣는다.",
-           "  - 픽업 적재 완료(ELP)와 배송 모드 복귀를 확인한다.",
-           "  - P를 바로 실었을 때와 X를 재배치했을 때 모두 16/25칸을 쓴다. 순차 하차가 막히는 화물은 1개 → 0개로 줄어든다.", "",
-           "[8. 오하차 차단과 배송 완료]",
-           "  - 다음 배송 대상이 X일 때 P를 먼저 확인대에 올린다. 오하차 경고(EWP)를 확인한 뒤 KEY1을 눌러도 1/5건이 유지된다.",
-           "  - P를 원위치한 뒤 X → P → A → B 순서로 확인대에 올린다. '인계 대기'마다 KEY1로 인계하고 5/5건(100%, EF)으로 끝낸다.");
+    L.push("  - 화면에서 확인대가 오른쪽에 오도록 맞추고 화물칸과 확인대를 비워 둔다.", "",
+           "[1. C → X 적재]",
+           "  - C부터 확인대에 올려 점선 자리에 적재한다. X도 같은 방식으로 추천 위치에 놓는다.", "",
+           "[2. X 재배치 후 B 적재]",
+           "  - B를 확인대에 올린다. X를 화살표로 표시된 자리와 방향으로 옮긴 뒤 B를 점선에 놓는다.", "",
+           "[3. A 누락으로 출발 차단]",
+           "  - A를 확인대에 올리기 전에 KEY2를 누른다. A 누락 경고(EMA)를 확인한다.", "",
+           "[4. C 재배치 후 A 적재]",
+           "  - A를 확인대에 올린다. C를 화살표 자리로 옮긴 뒤 A를 추천 점선에 놓는다.", "",
+           "[5. P 오하차 경고 후 출발]",
+           "  - P를 확인대에 올려 경고(EWP)를 확인한다. P를 완전히 치운 뒤 KEY2로 출발한다(EG).", "",
+           "[6. A 인계와 자동 픽업 대기]",
+           "  - A를 확인대로 옮기고 인계 대기가 표시되면 KEY1을 누른 뒤 A를 치운다.",
+           "  - 1/5건(20%)과 P 픽업 대기를 확인한다(EDA, EQP).", "",
+           "[7. C 재배치 후 P 적재]",
+           "  - P를 확인대에 올린다. C를 화살표 자리로 옮긴 뒤 P를 추천 점선에 놓는다(ELP).", "",
+           "[8. 나머지 인계]",
+           "  - B → X → P → C 순서로 확인대에 올린다. 각각 인계 대기가 뜨면 KEY1을 누르고 치운다.",
+           "  - 5/5건(100%, EF)과 모든 배송 완료 표시를 확인한다.");
     return L.join("\n") + "\n";
   }
   L.push("", "[1. 적재 1 - 출발 적재]");
@@ -1021,7 +1015,7 @@ function jobScenario(j, demo) {
     for (const r of j.layout) L.push("      " + [...r].join(" "));
     L.push("  - 대시보드 실제 지도가 같아지는지 확인");
   } else {
-    L.push(`  - ${[...j.init].join(", ")}를 하나씩 확인대에 올린다 → 대시보드 점선(RISC-V 추천)대로 화물칸에 놓는다`,
+    L.push(`  - ${[...j.init].reverse().join(" → ")} 순서로 하나씩 확인대에 올린다 → 대시보드 점선(RISC-V 추천)대로 화물칸에 놓는다`,
            "  - 화살표가 나오면 그 기존 화물을 먼저 옮긴다");
   }
   L.push("  - KEY2 → 출발 (EG). 빠진 화물이 있으면 누락 경고(EM), 순서대로 못 내리는 배치면 출발 불가(EB)", "");
@@ -1058,7 +1052,7 @@ function download(name, text) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-$("jobText").value = (() => { try { return localStorage.getItem("cargoJob"); } catch (e) { return null; } })() || JOB_DEMO;
+$("jobText").value = (() => { try { return localStorage.getItem("shippingDeliveryJob"); } catch (e) { return null; } })() || JOB_DEMO;
 $("jobText").oninput = jobCheck;
 $("btnJobDemo").onclick = () => { $("jobText").value = JOB_DEMO; jobCheck(); };
 $("btnJobSend").onclick = async () => {           // cal_rx 줄: J + 값 27개(16진 3자리) + 줄바꿈
@@ -1076,9 +1070,9 @@ $("btnJobScen").onclick = () => {
   jobCheck();
   if (!job) return;
   const demo = $("jobText").value.replace(/\r\n/g, "\n").trim() === JOB_DEMO;
-  download(`cargofit_scenario_${job.final}.txt`, jobScenario(job, demo));
+  download(`시연_조작표_${job.final}.txt`, jobScenario(job, demo));
 };
-$("btnJobSave").onclick = () => download("cargofit_list.txt", $("jobText").value.replace(/\r?\n/g, "\r\n") + "\r\n");
+$("btnJobSave").onclick = () => download("배송_리스트.txt", $("jobText").value.replace(/\r?\n/g, "\r\n") + "\r\n");
 $("btnJobOpen").onclick = () => $("fileJob").click();
 $("fileJob").onchange = async e => {
   const file = e.target.files[0];
@@ -1099,7 +1093,7 @@ $("fileReplay").onchange = async e => {
 };
 $("btnRot").onclick = () => {
   ROT = !ROT;
-  try { localStorage.setItem("cargoRot", ROT ? "1" : "0"); } catch (e) {}
+  try { localStorage.setItem("shippingMapRotation", ROT ? "1" : "0"); } catch (e) {}
   layout();
   render();
 };
@@ -1107,9 +1101,9 @@ $("btnSave").onclick = () => {
   if (!rawLog.length) return;
   const origin = source === "live" ? "live_serial" : "replay";
   const a = document.createElement("a");
-  const content = '# CARGO FIT source=' + origin + '\n' + rawLog.join("\n") + "\n";
+  const content = '# 스마트 화물 적재·인계 시스템 source=' + origin + '\n' + rawLog.join("\n") + "\n";
   a.href = URL.createObjectURL(new Blob([content], { type: "text/plain" }));
-  a.download = 'cargofit_' + origin + '_' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, "") + '.txt';
+  a.download = '배송_로그_' + origin + '_' + new Date().toISOString().slice(0, 19).replace(/[:T]/g, "") + '.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 };

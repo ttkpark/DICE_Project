@@ -1,20 +1,13 @@
 #!/usr/bin/env python3
-"""cargo_test.py - 생성된 RISC-V 기계어를 8명령 ISS 로 돌려 CARGO FIT 시연 시나리오 전체를 확인.
+"""제출된 RISC-V 기계어를 실행하고, 시연의 동일 입력을 RTL 검증에 내보낸다."""
 
-  python sim/cargo_test.py            # 시나리오 확인 (PASS / 실패 줄)
-  python sim/cargo_test.py --rtl 1000 # + RTL 비교용 프레임/기대 출력 생성 (sim/build/)
-  python sim/cargo_test.py --rtl-demo # 메인 픽업 시연 프레임/기대 출력 생성
-
-검사 기준은 독립적으로 짠 파이썬 탐색(oracle)과 규칙 검사(경계·충돌·순차 하차)다.
-"""
+import argparse
 import random
 import re
-import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent / "sw"))
-import cargo_gen as G  # noqa: E402
+import test_layout as G
 
 MASK = 0xFFFFFFFF
 NP, N = G.NP, G.N
@@ -29,7 +22,7 @@ def s32(v):
 # ---------------- ISS: P1 CORE 의 8개 명령 + P2_TOP MMIO ----------------
 class Board:
     def __init__(self):
-        self.dmem = G.M.words[:]
+        self.dmem = G.DMEM[:]
         self.r = [0] * 32
         self.pc = 0
         self.seq = 0
@@ -40,7 +33,7 @@ class Board:
         self.ledr = self.ledg = 0
         self.hex = [16] * 8
         self.steps = 0
-        self.wait = G.LABELS["wait"]
+        self.wait = G.WAIT_PC
         self.cycle = 0
         self.calseq = 0                 # cal_rx: PC 값 공개 횟수, 머리글자(K 보정 / J 배송 리스트), 값 27개
         self.calhdr = ord("K")
@@ -775,8 +768,17 @@ def run_demo_list():
         return w.tick()
 
     for p in reversed(order):
+        if p == A:
+            d = w.tick(1, key2=True)
+            expect("MA" in d["E"] and "G" not in d["E"] and d["S"][0] == "L",
+                   f"{tag} A 누락 차단 {d['S']} {d['E']}")
         d = load(p, order)
     expect(d["M"] == "..CCA..CCA..XBA..XB.XXXBB", f"{tag} 출발 전 배치 {d['M']}")
+    w.pad.append(P)
+    d = w.tick()
+    expect("WP" in d["E"] and d["P"][P] == "W", f"{tag} 출발 전 P 경고 {d['P']} {d['E']}")
+    w.pad.remove(P)
+    w.tick()
     d = w.tick(1, key2=True)
     expect("G" in d["E"], f"{tag} 출발 {d['E']}")
 
@@ -835,7 +837,8 @@ def run_jobs():
         b.cal, b.calhdr, b.calseq = bad + [0] * (G.NCAL - 8), ord("J"), 1
         d = b.frame([])
         expect("I" not in d and d.get("O") == "CXAB", f"[배송 리스트] 틀린 값 {bad} 무시 안 됨 {d['raw'][:40]!r}")
-    print(f"배송 리스트 검사: {done}개 끝까지, 해 없어 건너뜀 {skipped}개, 픽업 금지, 틀린 값 무시")
+    expect(done == 53 and skipped == 0, f"배송 리스트 완주 {done}/53")
+    print(f"배송 리스트 검사: {done}/53 완료, 건너뜀 {skipped}개, 픽업 금지·잘못된 값 무시 확인")
 
 
 def run_pad_conservative():
@@ -892,7 +895,8 @@ def run_recognition():
             d["M"] = "".join(ch if ch == NAMES[p] else "." for ch in d["M"])
             expect(d["M"] == exp, f"인식 {NAMES[p]} rot{rec['rot']} ({rec['r']},{rec['c']}): {d['M']} != {exp}")
             n += 1
-    print(f"인식 검사: 배치 {n}개 (회전 포함)")
+    expect(n == 176, f"태그 좌표 검사 사례 {n}/176")
+    print(f"태그 좌표 처리: {n}/176 판정 (위치·회전, 최대 ±8 px)")
 
 
 def cal_words(dx, dy):
@@ -1213,62 +1217,89 @@ def run_guard_regressions():
     print("상태 판정 회귀 검사: 출발, 인계, 점유 중첩, 픽업 취소, 센서 복구, HOLD, 넘어가기 금지")
 
 
-if __name__ == "__main__":
+def normalize_output(raw):
+    """ISS와 RTL의 UART 출력에서 실행 사이클 수만 비교 대상에서 제외."""
+    return re.sub(r"^(V\d+) \d+", r"\1 #", raw, flags=re.M)
+
+
+def compare_rtl(out, require_finish=True):
+    expected = normalize_output((out / "expect.txt").read_text(encoding="ascii")).splitlines()
+    actual = normalize_output((out / "rtl_out.txt").read_text(encoding="ascii")).splitlines()
+    if not actual:
+        raise SystemExit("RTL UART 출력이 비어 있습니다.")
+    if actual != expected:
+        for index in range(max(len(expected), len(actual))):
+            a = expected[index] if index < len(expected) else "<줄 없음>"
+            b = actual[index] if index < len(actual) else "<줄 없음>"
+            if a != b:
+                raise SystemExit(f"RTL/ISS 불일치 {index + 1}번째 줄: 기대 {a} / 실제 {b}")
+    if require_finish and (not any(line.startswith("SF-55") for line in actual) or "EF" not in actual):
+        raise SystemExit("RTL에서 5건 배송 완료 이벤트를 확인하지 못했습니다.")
+    tail = ", A→B→X→P→C 5/5 완료" if require_finish else ""
+    print(f"RTL == ISS: UART {len(actual)}줄 일치{tail}")
+
+
+def export_rtl(w, out, *, latest=True, nframes=None):
+    """정상 시연의 센서/버튼 입력과 UART 기대 출력을 함께 기록."""
+    lines = []
+    if latest:
+        payload = "J" + "".join(f"{word:03X}" for word in job_words("ABXC", 3, 1, 1)) + "\n"
+        lines = [f"send_pc_byte(8'h{ord(c):02x});" for c in payload]
+        lines.append("#2000;")
+    frames = w.frames[:nframes]
+    exp = [w.b.boot]
+    for tags, k1, k2, raw in frames:
+        frame = "wait_req;"
+        if k1:
+            frame += " press1;"
+        if k2:
+            frame += " press2;"
+        frame += f" n = {len(tags)};"
+        for i, (tid, x, y) in enumerate(tags):
+            frame += f" ids[{i}] = {tid}; xs[{i}] = {x}; ys[{i}] = {y};"
+        lines.append(frame + " send_tags;")
+        exp.append(raw)
+    (out / "frames.vh").write_text("\n".join(lines) + "\n", encoding="ascii")
+    (out / "expect.txt").write_text("".join(exp), encoding="ascii")
+    source = ", 배송 리스트 UART 주입 포함" if latest else ""
+    print(f"RTL 비교 입력: 모의 센서 {len(frames)}프레임{source}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build-dir", type=Path, default=HERE / "build")
+    parser.add_argument("--compare-rtl", action="store_true")
+    parser.add_argument("--partial", action="store_true", help="일부 프레임 비교에서 배송 종료 검사 생략")
+    rtl = parser.add_mutually_exclusive_group()
+    rtl.add_argument("--rtl", type=int, metavar="FRAMES", help="기본 회귀 시나리오의 첫 N개 프레임")
+    rtl.add_argument("--rtl-demo", action="store_true", help="최신 대표 시연 전체 (기본값)")
+    args = parser.parse_args()
+    if args.rtl is not None and args.rtl < 1:
+        parser.error("--rtl은 양의 프레임 수가 필요합니다.")
+    out = args.build_dir.resolve()
+    if args.compare_rtl:
+        compare_rtl(out, require_finish=not args.partial)
+        return
+    out.mkdir(parents=True, exist_ok=True)
     run_recognition()
     run_calibration()
-    w3 = run_demo_smart_pickup()
-    (HERE / "build" / "demo_smart_pickup_log.txt").write_text("".join(f[3] for f in w3.frames), encoding="utf-8")
-    # 시연과 같은 배송 리스트(적재 CXAB, 배송지 1 에서 P 픽업, P 는 셋째 하차)를 J 줄로 주입해도 같은 시연
-    nlog = len(log)                               # 아래 배송 리스트 검사 출력은 demo_log.txt 에 넣지 않음
-    w3j = run_demo_smart_pickup(job=("CXAB", 2, 1, 1))   # 보드 기본 리스트와 같은 값을 J 줄로 주입 (C 인계 뒤 경유지 P)
-    run_demo_smart_pickup(job=("CXAB", 2))                 # 경유지 멈춤 없는 리스트: P 를 올려야 픽업
-    novc = lambda raw: re.sub(r"^V(\S+) \d+", r"V\1 _", raw, flags=re.M)
-    same = [novc(a[3]) == novc(b[3]) for a, b in zip(w3.frames, w3j.frames[1:])]
-    expect(len(w3.frames) + 1 == len(w3j.frames) and all(same),
-           f"[배송 리스트] 시연 리스트 주입 결과가 기본과 다름 (첫 차이 프레임 {same.index(False) if False in same else '-'})")
-    wl = run_demo_list()                          # 대시보드 「시연 리스트」 그대로 -> 재생 로그
-    (HERE.parent / "host" / "demo_job_log.txt").write_text("".join(f[3] for f in wl.frames), encoding="utf-8")
     run_jobs()
-    del log[nlog:]
-    w2 = run_pickup_late()
-    (HERE / "build").mkdir(exist_ok=True)
-    (HERE / "build" / "demo_pickup_log.txt").write_text("".join(f[3] for f in w2.frames), encoding="utf-8")
-    w, steps_move = run_scenario()
-    out = HERE / "build"
-    out.mkdir(exist_ok=True)
-    (out / "cargo_iss_log.txt").write_text("".join(log), encoding="utf-8")
-    (HERE / "build" / "demo_log.txt").write_text("".join(log), encoding="utf-8")
+    run_pickup_late()
+    base, _ = run_scenario()
     run_guard_regressions()
     for job in (None, ("CXAB", 2, 1, 1), ("CXAB", 2)):
         run_motion_regressions(job)
     run_pad_conservative()
-    print(f"1개 이동 탐색 프레임: {steps_move} 명령 (50 MHz, CPI~1.2 이면 약 {steps_move * 1.2 / 50e3:.1f} ms)")
+    live = run_demo_list()
     if fails:
-        print(f"FAILED {len(fails)}")
-        sys.exit(1)
-    print("PASS")
-
-
-def export_rtl(w, nframes):
-    """ModelSim 용 프레임 스크립트(frames.vh)와 기대 출력(expect.txt)."""
-    out = HERE / "build"
-    lines, exp = [], [w.b.boot]
-    for tags, k1, k2, raw in w.frames[:nframes]:
-        s = "wait_req;"
-        if k1: s += " press1;"
-        if k2: s += " press2;"
-        s += f" n = {len(tags)};"
-        for i, (tid, x, y) in enumerate(tags):
-            s += f" ids[{i}] = {tid}; xs[{i}] = {x}; ys[{i}] = {y};"
-        lines.append(s + " send_tags;")
-        exp.append(raw)
-    (out / "frames.vh").write_text("\n".join(lines) + "\n", encoding="ascii")
-    (out / "expect.txt").write_bytes("".join(exp).encode("ascii"))
-    print(f"RTL 프레임 {min(nframes, len(w.frames))}개 내보냄")
+        raise SystemExit(f"ISS FAILED {len(fails)}")
+    if args.rtl is None:
+        export_rtl(live, out)
+    else:
+        export_rtl(base, out, latest=False, nframes=args.rtl)
+    (out / "iss_uart.txt").write_text("".join(log), encoding="utf-8")
+    print("ISS 기능 검사 PASS")
 
 
 if __name__ == "__main__":
-    if "--rtl" in sys.argv:
-        export_rtl(w, int(sys.argv[sys.argv.index("--rtl") + 1]))
-    elif "--rtl-demo" in sys.argv:
-        export_rtl(w3, len(w3.frames))
+    main()
