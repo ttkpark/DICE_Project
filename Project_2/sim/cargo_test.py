@@ -538,6 +538,12 @@ DEMO_LAYOUT = [".A.CC",
                "BBXXX",
                "....."]
 
+FINAL_DEMO_LAYOUT = ["AAACC",
+                     "B.XCC",
+                     "B.X..",
+                     "BBXXX",
+                     "....."]
+
 
 def job_words(order, pins, pallow, pstop=0):
     """J 줄 값 27개: 화물 수, 배송 순서 화물 번호 5, P 끼울 위치, 픽업 허용, 경유지 적재(인계 n건 뒤 P)."""
@@ -557,81 +563,111 @@ def inject(w, order, pins, pallow=1, pstop=0):
 
 
 def run_demo_smart_pickup(job=None):
-    """시연: C 를 내린 자리에 P 가 딱 들어가지만 그러면 다음 배송 X 를 못 꺼낸다.
-    RISC-V가 X를 옮기는 재배치를 찾고, P를 잠정 적재한 뒤 X만 옮겨 픽업을 완료한다.
-    job = (순서, PINS[, PALLOW, PSTOP]) 이면 같은 내용을 배송 리스트(J 줄)로 먼저 주입한다.
-    PSTOP=1 (대시보드 시연 리스트) 이면 C 인계 뒤 보드가 P 없이도 스스로 경유지 적재로 멈춘다."""
+    """시연: 빈 화물칸에 B, X를 차례로 놓고 A를 추천대로 실은 뒤 C 누락을 확인한다.
+    C 자리에 P를 먼저 실으면 다음 배송인 X의 길이 막힌다.
+    P를 확인대로 빼고 X를 90° 회전해 옮긴 뒤 P를 다시 싣는다.
+    P 오하차를 차단한 뒤 X, P, A, B를 순서대로 인계한다.
+    job = (순서, PINS[, PALLOW, PSTOP]) 이면 배송 리스트(J 줄)를 먼저 주입한다.
+    PSTOP=1이면 C 인계 뒤 P 없이도 스스로 경유지 적재로 멈춘다."""
     forced = bool(job[3] if job and len(job) > 3 else not job)   # 기본 리스트는 PSTOP 1
     w = World()
     if job:
         inject(w, *job)
     deliv = [0] * NP
-    w.on = {p: rec_from(p, DEMO_LAYOUT) for p in ORDER0 if p != C}
-    w.tick()
-    d = w.tick(1, key2=True)
-    expect(d["S"][0] == "L" and "MC" in d["E"], f"[시연] C 누락 {d['S']} {d['E']}")
-    w.on[C] = rec_from(C, DEMO_LAYOUT)
     d = w.tick()
-    expect(d["M"] == "".join(DEMO_LAYOUT) and d["S"][4] == "1", f"[시연] 적재 {d['M']} {d['S']}")
-    d = w.tick(1, key2=True)
-    expect("G" in d["E"], f"[시연] 출발 {d['E']}")
-    old_a = w.on.pop(A)                           # 안쪽 A 를 먼저 꺼내려 함: C 에 막혀 있음
+    expect(d["M"] == "." * (N * N) and d["P"] == "NNNN-", f"[시연] 빈 화물칸 {d['M']} {d['P']}")
+    for p in (B, X):
+        w.on[p] = rec_from(p, FINAL_DEMO_LAYOUT)
+        d = w.tick()
+        actual_map = grid([(NAMES[q], rec) for q, rec in w.on.items()])
+        expect(d["P"][p] == "O" and d["M"] == actual_map and d["S"][4:] == "10",
+               f"[시연] {NAMES[p]} 시작 배치 {d['M']} {d['P']} {d['S']}")
+
+    a_rec = rec_from(A, FINAL_DEMO_LAYOUT)
     w.pad.append(A)
     d = w.tick()
-    expect(d["P"][A] == "R" and "JA" in d["E"] and w.b.ledr == 0x3FFFF, f"[시연] A 넘어감 {d['P']} {d['E']}")
-    expect(w.tick(1, key1=True)["S"][:4] == "DC04", "[시연] 넘어간 화물이 있으면 인계 금지")
-    place_pkg(w, A, old_a)
+    expect(d["P"][A] == "K" and d["R"] == grid([("A", a_rec)]) + "0", f"[시연] A 점선 {d['P']} {d['R']}")
+    place_pkg(w, A, a_rec)
     d = w.tick()
-    expect(d["P"][A] == "O", f"[시연] A 를 되돌리면 풀림 {d['P']}")
+    loading_map = "".join(FINAL_DEMO_LAYOUT).replace("C", ".")
+    expect(d["P"][A] == "O" and d["M"] == loading_map, f"[시연] A 추천대로 적재 {d['P']} {d['M']}")
+
+    d = w.tick(1, key2=True)
+    expect(d["S"][0] == "L" and "MC" in d["E"], f"[시연] C 누락 {d['S']} {d['E']}")
+
+    c_rec = rec_from(C, FINAL_DEMO_LAYOUT)
+    w.pad.append(C)
+    d = w.tick()
+    expect(d["P"][C] == "K" and d["R"] == grid([("C", c_rec)]) + "0", f"[시연] C 점선 {d['P']} {d['R']}")
+    place_pkg(w, C, c_rec)
+    d = w.tick()
+    expect(d["M"] == "".join(FINAL_DEMO_LAYOUT) and d["S"][4] == "1", f"[시연] 적재 {d['M']} {d['S']}")
+    d = w.tick(1, key2=True)
+    expect("G" in d["E"], f"[시연] 출발 {d['E']}")
+
     w.on.pop(C)
     w.pad.append(C)
-    w.tick()
+    d = w.tick()
+    expect(d["P"][C] == "H", f"[시연] C 인계 대기 {d['P']}")
     d = w.tick(1, key1=True)
     w.pad.remove(C)
     deliv[C] = 1
     expect("DC" in d["E"], f"[시연] C 인계 {d['E']}")
-    evs = d["E"] + w.tick()["E"]
-    expect(("QP" in evs) == forced, f"[시연] 경유지 자동 멈춤 {evs} (PSTOP {forced})")
-    w.pad.append(P)                               # KEY2 없이 P 를 올림 -> 자동 픽업
+    expect(("QP" in d["E"]) == forced, f"[시연] 경유지 자동 멈춤 {d['E']} (PSTOP {forced})")
+    d = w.tick()
+    if forced:
+        expect(d["S"][:4] == "QX15" and d["P"][P] == "Q" and d["O"] == "CXPAB",
+               f"[시연] P가 오기 전 1/5건·픽업 대기 {d['S']} {d['P']} {d['O']}")
+
+    w.pad.append(P)
     d = w.tick()
     expect(("QP" in d["E"]) != forced and d["O"] == "CXPAB", f"[시연] 자동 픽업 {d['E']} {d['O']}")
     order = [NAMES.index(c) for c in d["O"]]
-    mv, r, q, qr = search(dict(w.on), order, deliv, P)
-    exp_r = grid([("P", r), (NAMES[q].lower(), qr)]) + "1"
+    mv, p_rec, q, x_rec = search(w.on, order, deliv, P)
+    exp_r = grid([("P", p_rec), (NAMES[q].lower(), x_rec)]) + "1"
     expect(mv == 1 and q == X, f"[시연] oracle 이 X 1개 이동이 아님: {mv} {q}")
     expect(d["P"][P] == "K" and d["R"] == exp_r, f"[시연] 추천 {d['R']} != {exp_r}")
-    v = d["V"].split()
-    expect(v[2] == "1" and v[3] == "0", f"[시연] 공간만 1개 막힘 -> 추천 0개 여야 함: {d['V']}")
-    d = w.tick(1, key2=True)                      # 바로 한 번 더 눌러도 취소되지 않음
-    expect(d["S"][0] == "Q" and not any(e_.startswith("C") for e_ in d["E"]), f"[시연] 두 번 눌림 {d['S']} {d['E']}")
-    w.pad.remove(P)
-    d = w.tick(3)
-    expect(d["P"][P] == "T" and d["R"] == exp_r, f"[시연] 옮기는 중 {d['P']} {d['R']}")
-    old_c = rec_from(C, DEMO_LAYOUT)
-    expect(r["mask"] == old_c["mask"], "[시연] P를 C가 빠진 자리에 놓고 X만 이동해야 함")
-    place_pkg(w, P, r)
+    expect(d["V"].split()[2:] == ["1", "0"], f"[시연] 공간만 1개 막힘 -> 추천 0개 여야 함: {d['V']}")
+    expect(p_rec["mask"] == c_rec["mask"], "[시연] P를 C가 빠진 자리에 놓아야 함")
+    expect((x_rec["rot"] - w.on[X]["rot"]) % 4 in (1, 3), "[시연] X를 90° 돌리는 배치여야 함")
+
+    place_pkg(w, P, p_rec)
     d = w.tick()
     expect(d["S"][0] == "Q" and d["S"][4] == "0" and d["P"][P] == "Y" and "LP" not in d["E"],
            f"[시연] P가 X 길을 막으면 P 먼저 빼기(Y) {d['S']} {d['P']} {d['E']}")
     expect(d["R"] == exp_r, f"[시연] P를 놓은 뒤에도 X 이동 추천 유지 {d['R']}")
-    old_x = w.on[X]                               # P 를 둔 채 X 를 옮기면 넘어감
-    w.on[X] = qr
-    d = w.tick()
-    expect(d["P"][X] == "R" and "JX" in d["E"], f"[시연] P 를 넘은 X 이동 금지 {d['P']} {d['E']}")
-    w.on[X] = old_x
-    d = w.tick()
-    expect(d["P"][X] == "O" and d["P"][P] == "Y", f"[시연] X 를 되돌리면 풀림 {d['P']}")
-    w.on.pop(P)                                   # P 를 확인대로 -> X 이동 -> P 적재
+    before_map = d["M"]
+    before_blocked = blocked(w.on, order, deliv)
+
+    w.on.pop(P)
     w.pad.append(P)
     d = w.tick()
-    expect(d["P"][P] == "K" and d["R"] == exp_r, f"[시연] P 를 뺀 뒤 추천 {d['P']} {d['R']}")
-    w.on[X] = qr
+    expect(d["P"][P] == "K" and d["R"] == exp_r, f"[시연] P를 뺀 뒤 추천 {d['P']} {d['R']}")
+    w.on[X] = x_rec
     d = w.tick()
     expect(d["P"][X] == "O" and not d["E"], f"[시연] X 이동은 정상 {d['P']} {d['E']}")
-    expect(d["R"] == grid([("P", r)]) + "0", f"[시연] X 이동 뒤 P 자리 {d['R']}")
-    place_pkg(w, P, r)
+    expect(d["R"] == grid([("P", p_rec)]) + "0", f"[시연] X 이동 뒤 P 자리 {d['R']}")
+    place_pkg(w, P, p_rec)
     d = w.tick()
     expect("LP" in d["E"] and d["S"][:2] == "DX" and d["S"][4] == "1", f"[시연] P 적재 {d['S']} {d['E']}")
+    expect(before_map.count(".") == d["M"].count(".") == N * N - 16,
+           f"[시연] 재배치 전후 점유 16칸 유지 {before_map} → {d['M']}")
+    after_blocked = blocked(w.on, order, deliv)
+    expect((before_blocked, after_blocked) == (1, 0),
+           f"[시연] 실제 배치의 막힌 경로 수 {before_blocked} → {after_blocked}")
+
+    w.on.pop(P)
+    w.pad.append(P)
+    d = w.tick()
+    expect(d["P"][P] == "W" and "WP" in d["E"] and w.b.ledr == 0x3FFFF,
+           f"[시연] 다음 배송 X 대신 P를 내리면 오하차 {d['P']} {d['E']}")
+    d = w.tick(1, key1=True)
+    expect(d["S"][:4] == "DX15" and d["P"][P] == "W" and not any(e.startswith("D") for e in d["E"]),
+           f"[시연] P 오하차 인계 거부 {d['S']} {d['P']} {d['E']}")
+    place_pkg(w, P, p_rec)
+    d = w.tick()
+    expect(d["P"][P] == "O", f"[시연] P 원위치 {d['P']}")
+
     for name in "XPAB":
         p = NAMES.index(name)
         w.on.pop(p)
@@ -640,8 +676,9 @@ def run_demo_smart_pickup(job=None):
         expect(d["P"][p] == "H", f"[시연] {name} 하차 {d['P']}")
         d = w.tick(1, key1=True)
         w.pad.remove(p)
-        deliv[p] = 1
-    expect("F" in d["E"] and d["S"][2:4] == "55", f"[시연] 종료 {d['S']} {d['E']}")
+        expect(f"D{name}" in d["E"], f"[시연] {name} 인계 {d['E']}")
+    expect("F" in d["E"] and d["S"][:4] == "F-55" and w.b.hex[5:] == [1, 0, 0],
+           f"[시연] 종료 5/5건·100% {d['S']} {d['E']} {w.b.hex}")
     g = exp_r[:25]
     print("시연 시나리오(재배치 픽업) 추천:\n" + "\n".join("    " + g[i:i + 5] for i in range(0, 25, 5)))
     return w
@@ -958,6 +995,51 @@ def reload_all(w, d, deliv, tag):
     return out
 
 
+def run_motion_regressions(job=None):
+    """메인 시연에서는 생략한 경로 위반과 픽업 버튼 오입력을 확인한다."""
+    w = World()
+    if job:
+        inject(w, *job)
+    w.on = {p: rec_from(p, DEMO_LAYOUT) for p in ORDER0}
+    w.tick()
+    expect("G" in w.tick(1, key2=True)["E"], "경로 위반 검사 시작: 정상 출발")
+
+    a_rec = w.on.pop(A)
+    w.pad.append(A)
+    d = w.tick()
+    expect(d["P"][A] == "R" and "JA" in d["E"] and w.b.ledr == 0x3FFFF, f"A 경로 위반 {d['P']} {d['E']}")
+    expect(w.tick(1, key1=True)["S"][:4] == "DC04", "경로를 위반한 화물이 있으면 인계 금지")
+    place_pkg(w, A, a_rec)
+    d = w.tick()
+    expect(d["P"][A] == "O", f"A 원위치 {d['P']}")
+
+    w.on.pop(C)
+    w.pad.append(C)
+    w.tick()
+    expect("DC" in w.tick(1, key1=True)["E"], "정상 C 인계")
+    w.pad.remove(C)
+    w.tick()
+    w.pad.append(P)
+    d = w.tick()
+    exp_r = d["R"]
+    d = w.tick(1, key2=True)
+    expect(d["S"][0] == "Q" and "CP" not in d["E"], f"픽업 직후 KEY2로 취소 금지 {d['S']} {d['E']}")
+    w.pad.remove(P)
+    d = w.tick(3)
+    expect(d["P"][P] == "T" and d["R"] == exp_r, f"P가 이동 중이어도 추천 유지 {d['P']} {d['R']}")
+
+    _, p_rec, _, x_rec = search(w.on, [C, X, P, A, B], [1, 0, 0, 0, 0], P)
+    place_pkg(w, P, p_rec)
+    w.tick()
+    old_x = w.on[X]
+    w.on[X] = x_rec
+    d = w.tick()
+    expect(d["P"][X] == "R" and "JX" in d["E"], f"P를 넘은 X 이동 금지 {d['P']} {d['E']}")
+    w.on[X] = old_x
+    d = w.tick()
+    expect(d["P"][X] == "O" and d["P"][P] == "Y", f"X 원위치 후 P를 빼기 전까지 픽업 보류 {d['P']}")
+
+
 def run_guard_regressions():
     w = start_layout()
     w.hidden.add(B)
@@ -1104,6 +1186,8 @@ if __name__ == "__main__":
     (out / "cargo_iss_log.txt").write_text("".join(log), encoding="utf-8")
     (HERE.parent / "host" / "demo_log.txt").write_text("".join(log), encoding="utf-8")
     run_guard_regressions()
+    for job in (None, ("CXAB", 2, 1, 1), ("CXAB", 2)):
+        run_motion_regressions(job)
     run_pad_conservative()
     print(f"1개 이동 탐색 프레임: {steps_move} 명령 (50 MHz, CPI~1.2 이면 약 {steps_move * 1.2 / 50e3:.1f} ms)")
     if fails:

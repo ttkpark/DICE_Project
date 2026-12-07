@@ -11,3 +11,12 @@ fpga/*.pof
 fpga/*.qws
 fpga/build_compile.log
 __pycache__/
+
+# Local and generated files
+.DS_Store
+~$*.pptx
+/sim/build_nj/
+/fpga/*.svf
+/host/demo_log.txt
+/host/demo_pickup_log.txt
+/host/demo_smart_pickup_log.txt

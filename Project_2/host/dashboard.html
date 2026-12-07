@@ -887,9 +887,9 @@ const JOB_DEMO = `# CARGO FIT 배송 리스트 - 시연: 배송지 1 하차 뒤 
 4: A
 5: B
 배치:
-.A.CC
-BAXCC
-BAX..
+AAACC
+B.XCC
+B.X..
 BBXXX
 .....`;
 let job = null, jobSent = null, stopOf = {};
@@ -984,7 +984,7 @@ function jobAck(v) {                              // 보드가 지금 쓰는 배
   }
 }
 
-function jobScenario(j) {
+function jobScenario(j, demo) {
   const pct = (d, n) => `${d}/${n}건 ${Math.floor(d * 100 / n)}%`;
   const L = [];
   L.push("CARGO FIT 배송 시나리오", `만든 시각: ${new Date().toLocaleString("ko-KR")} (대시보드 배송 리스트에서 생성)`, "");
@@ -995,8 +995,36 @@ function jobScenario(j) {
   L.push(`  보드 배송 순서: ${[...j.final].join(" → ")}${j.pick ? ` (P는 인계 ${j.pstop}건 뒤 경유지 적재로 순서에 들어감)` : ""}`,
          `  보드로 보내는 줄: J${j.words.map(w => w.toString(16).toUpperCase().padStart(3, "0")).join("")}`, "");
   L.push("[0. 준비]", "  - DE2 SW0 내림, 대시보드 '보드 연결'",
-         `  - 대시보드 '보드에 주입' → 이벤트 '배송 리스트 적용 확인', 제목 옆 '보드: ${j.init}…' 확인`, "");
-  L.push("[1. 적재 1 - 출발 적재]");
+         `  - 대시보드 '보드에 주입' → 이벤트 '배송 리스트 적용 확인', 제목 옆 '보드: ${j.init}…' 확인`);
+  if (demo) {
+    L.push("  - 확인대가 오른쪽에 오도록 화면 방향을 맞춘다. 화물칸과 확인대는 비워 둔다. '버저 A440'으로 효과음을 확인한다.", "",
+           "[1. 빈 화물칸에 B와 X 적재]",
+           "  - 오른쪽 출입구로 B부터, 그다음 X를 아래 지정 칸에 직접 싣는다. 확인대에 내려놓지 않고 통과한다.",
+           "  - 위에서부터, 왼쪽에서부터 1칸씩 센다. B는 2·3행 1열과 4행 1~2열, X는 2·3행 3열과 4행 3~5열에 놓는다.");
+    for (const row of j.layout) L.push("      " + [...row.replace(/[AC]/g, ".")].join(" "));
+    L.push("  - 실제 지도에 B와 X가 차례로 표시되는 것을 확인한다.", "",
+           "[2. A 적재 추천]",
+           "  - A를 확인대에 올린다. 왼쪽 위 가로 3칸에 점선이 뜨면 화면 기준 왼쪽 ID 4, 오른쪽 ID 6으로 A를 놓는다.", "",
+           "[3. C 누락 경고]",
+           "  - A·B·X가 실린 상태에서 KEY2. 출발이 막히고 C 누락 경고(EMC)가 뜬다.", "",
+           "[4. C 적재 추천과 출발]",
+           "  - C를 확인대에 올려 오른쪽 위 2×2 추천 점선을 확인한다. 점선 자리에 C를 싣고 적재됨을 확인한 뒤 KEY2로 출발(EG).", "",
+           "[5. C 인계와 자동 픽업 대기]",
+           "  - C를 확인대로 옮겨 '인계 대기' 확인 후 KEY1. C를 치운다.",
+           "  - 1/5건(20%)과 '경유지 적재: P를 확인대에 올리세요'를 확인한다(EDC, EQP).", "",
+           "[6. P를 먼저 적재]",
+           "  - P를 확인대에 올려 P 점선과 X 화살표를 확인한다. X는 둔 채 P를 C가 있던 곳에 놓는다.",
+           "  - 픽업이 보류되고 'P를 먼저 확인대로 빼세요'가 표시된다(P 상태 Y). 경고음과 음성을 확인한다.", "",
+           "[7. X 한 번 재배치]",
+           "  - P를 확인대로 빼고 X를 반시계 방향으로 90° 돌려 화살표 자리에 놓은 뒤 P를 다시 싣는다.",
+           "  - 픽업 적재 완료(ELP)와 배송 모드 복귀를 확인한다.",
+           "  - P를 바로 실었을 때와 X를 재배치했을 때 모두 16/25칸을 쓴다. 순차 하차가 막히는 화물은 1개 → 0개로 줄어든다.", "",
+           "[8. 오하차 차단과 배송 완료]",
+           "  - 다음 배송 대상이 X일 때 P를 먼저 확인대에 올린다. 오하차 경고(EWP)를 확인한 뒤 KEY1을 눌러도 1/5건이 유지된다.",
+           "  - P를 원위치한 뒤 X → P → A → B 순서로 확인대에 올린다. '인계 대기'마다 KEY1로 인계하고 5/5건(100%, EF)으로 끝낸다.");
+    return L.join("\n") + "\n";
+  }
+  L.push("", "[1. 적재 1 - 출발 적재]");
   if (j.layout) {
     L.push("  - 아래 배치대로 화물칸에 놓는다 (대시보드 기준, 오른쪽 = 확인대·하차 문):");
     for (const r of j.layout) L.push("      " + [...r].join(" "));
@@ -1011,17 +1039,17 @@ function jobScenario(j) {
     L.push(`[${step++}. 배송지 ${s.no}]`);
     for (const c of s.drop) {
       d++;
+      if (j.pick && d === j.pstop) n++;
       L.push(`  - ${c}를 화물칸에서 꺼내 확인대에 → '인계 대기' 확인 → KEY1 (ED${c}, ${pct(d, n)})`);
     }
     if (s.pick) {
-      n++;
       L.push(`  - 적재 2 (경유지): 인계 ${d}건이 끝나면 보드가 스스로 경유지 적재로 멈춘다 (EQ${s.pick}, 대시보드 '경유지 적재: P를 확인대에 올리세요')`,
              "    · 이때는 KEY1 인계가 막힌다. 그만두려면 KEY2 (EC, 다시 안 멈춤)",
              `  - ${s.pick}를 확인대에 올린다 (칸·각도 상관없이 태그만 보이면 됨), 배송 순서 ${[...j.final].join(" → ")}, ${pct(d, n)}`,
              "    · 대시보드 추천을 본다: 점선 = P 자리, 화살표 = 먼저 옮길 기존 화물 (RISC-V가 최소 이동을 계산)",
-             "    · 이동 화물이 있으면 그 화물을 먼저 옮기고 P를 싣는다. P를 먼저 실으면 '재배치 필요'(J)로 보류된다",
+             "    · 이동 화물이 있으면 그 화물을 먼저 옮기고 P를 싣는다. P를 먼저 실으면 배치에 따라 '재배치 필요'(J) 또는 '먼저 빼기'(Y)로 보류된다",
              `    · 픽업 적재 완료 (EL${s.pick}) → 배송 모드로 돌아감`,
-             "    · 1개 이동으로도 자리가 없으면 '놓을 곳 없음'(EZ): 픽업 보류");
+             "    · 1개 이동으로도 자리가 없으면 '놓을 곳 없음'(EZ)과 재적재(EA): 적재 모드에서 남은 화물을 다시 싣는다");
     }
     L.push("");
   }
@@ -1055,7 +1083,9 @@ $("btnJobSend").onclick = async () => {           // cal_rx 줄: J + 값 27개(1
 };
 $("btnJobScen").onclick = () => {
   jobCheck();
-  if (job) download(`cargofit_scenario_${job.final}.txt`, jobScenario(job));
+  if (!job) return;
+  const demo = $("jobText").value.replace(/\r\n/g, "\n").trim() === JOB_DEMO;
+  download(`cargofit_scenario_${job.final}.txt`, jobScenario(job, demo));
 };
 $("btnJobSave").onclick = () => download("cargofit_list.txt", $("jobText").value.replace(/\r?\n/g, "\r\n") + "\r\n");
 $("btnJobOpen").onclick = () => $("fileJob").click();

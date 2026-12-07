@@ -1,8 +1,0 @@
-Reading C:/altera/13.0sp1/modelsim_ase/tcl/vsim/pref.tcl 
-
-# 10.1d
-
-# vsim -do {onerror {quit -f -code 1}; run -all; quit -f} -c -onfinish stop -quiet tb_cargo 
-# onerror {quit -f -code 1} 
-#  Warning: onerror command for use within macro
-#  run -all 
