@@ -753,6 +753,58 @@ def run_job(stops, pickup_stop=None):
     return True
 
 
+def run_demo_list():
+    """대시보드 「시연 리스트」(적재 C X A B / 1: A, 픽업 P / 2: B / 3: X / 4: P / 5: C) 를 주입하고
+    전부 보드 추천대로 실어 끝까지. 적재 때 X·C 를, 경유지 P 때 C 를 한 칸씩 옮기는 추천이 나온다."""
+    tag = "[시연 리스트]"
+    w = World()
+    inject(w, "ABXC", 3, 1, 1)
+    order = [NAMES.index(c) for c in "ABXC"]
+    final = [NAMES.index(c) for c in "ABXPC"]
+    deliv = [0] * NP
+    moved = {}
+
+    def load(p, o):
+        w.pad.append(p)
+        d = w.tick()
+        mv, r, q, qr = search(dict(w.on), o, deliv, p)
+        exp_r = grid([(NAMES[p], r)] + ([(NAMES[q].lower(), qr)] if q is not None else [])) + str(mv)
+        expect(d["R"] == exp_r, f"{tag} {NAMES[p]} 추천 {d['R']} != {exp_r}")
+        moved[NAMES[p]] = NAMES[q] if q is not None else "-"
+        move_then_place(w, p, r, q, qr)
+        return w.tick()
+
+    for p in reversed(order):
+        d = load(p, order)
+    expect(d["M"] == "..CCA..CCA..XBA..XB.XXXBB", f"{tag} 출발 전 배치 {d['M']}")
+    d = w.tick(1, key2=True)
+    expect("G" in d["E"], f"{tag} 출발 {d['E']}")
+
+    def drop(name):
+        q = NAMES.index(name)
+        w.on.pop(q)
+        w.pad.append(q)
+        d = w.tick()
+        expect(d["P"][q] == "H", f"{tag} {name} 하차 {d['P']}")
+        d = w.tick(1, key1=True)
+        w.pad.remove(q)
+        deliv[q] = 1
+        expect(f"D{name}" in d["E"], f"{tag} {name} 인계 {d['E']}")
+        return d
+
+    d = drop("A")
+    expect("QP" in d["E"] and d["S"][:4] == "QB15" and d["O"] == "ABXPC", f"{tag} 경유지 멈춤 {d['S']} {d['O']} {d['E']}")
+    w.tick()
+    d = load(P, final)
+    expect("LP" in d["E"] and d["M"] == ".CCPP.CCPP..XB...XB.XXXBB", f"{tag} P 적재 {d['E']} {d['M']}")
+    expect(moved == {"C": "-", "X": "-", "B": "X", "A": "C", "P": "C"}, f"{tag} 옮긴 화물 {moved}")
+    for name in "BXPC":
+        d = drop(name)
+    expect("F" in d["E"] and d["S"][2:4] == "55", f"{tag} 종료 {d['S']} {d['E']}")
+    print("시연 리스트 검사: A→B→X→P→C, 적재 B(X 이동)·A(C 이동), 경유지 P(C 이동), 5/5 종료")
+    return w
+
+
 def run_jobs():
     """배송 리스트 주입: 시연과 같은 리스트는 기본 동작과 출력이 같고, 다른 순서·부분 적재·픽업 위치도 처리."""
     import itertools
@@ -1165,26 +1217,27 @@ if __name__ == "__main__":
     run_recognition()
     run_calibration()
     w3 = run_demo_smart_pickup()
-    (HERE.parent / "host" / "demo_smart_pickup_log.txt").write_text("".join(f[3] for f in w3.frames), encoding="utf-8")
+    (HERE / "build" / "demo_smart_pickup_log.txt").write_text("".join(f[3] for f in w3.frames), encoding="utf-8")
     # 시연과 같은 배송 리스트(적재 CXAB, 배송지 1 에서 P 픽업, P 는 셋째 하차)를 J 줄로 주입해도 같은 시연
     nlog = len(log)                               # 아래 배송 리스트 검사 출력은 demo_log.txt 에 넣지 않음
-    w3j = run_demo_smart_pickup(job=("CXAB", 2, 1, 1))   # 대시보드 시연 리스트 (적재 2: P = C 인계 뒤 경유지)
+    w3j = run_demo_smart_pickup(job=("CXAB", 2, 1, 1))   # 보드 기본 리스트와 같은 값을 J 줄로 주입 (C 인계 뒤 경유지 P)
     run_demo_smart_pickup(job=("CXAB", 2))                 # 경유지 멈춤 없는 리스트: P 를 올려야 픽업
     novc = lambda raw: re.sub(r"^V(\S+) \d+", r"V\1 _", raw, flags=re.M)
     same = [novc(a[3]) == novc(b[3]) for a, b in zip(w3.frames, w3j.frames[1:])]
     expect(len(w3.frames) + 1 == len(w3j.frames) and all(same),
            f"[배송 리스트] 시연 리스트 주입 결과가 기본과 다름 (첫 차이 프레임 {same.index(False) if False in same else '-'})")
-    (HERE.parent / "host" / "demo_job_log.txt").write_text("".join(f[3] for f in w3j.frames), encoding="utf-8")
+    wl = run_demo_list()                          # 대시보드 「시연 리스트」 그대로 -> 재생 로그
+    (HERE.parent / "host" / "demo_job_log.txt").write_text("".join(f[3] for f in wl.frames), encoding="utf-8")
     run_jobs()
     del log[nlog:]
     w2 = run_pickup_late()
     (HERE / "build").mkdir(exist_ok=True)
-    (HERE.parent / "host" / "demo_pickup_log.txt").write_text("".join(f[3] for f in w2.frames), encoding="utf-8")
+    (HERE / "build" / "demo_pickup_log.txt").write_text("".join(f[3] for f in w2.frames), encoding="utf-8")
     w, steps_move = run_scenario()
     out = HERE / "build"
     out.mkdir(exist_ok=True)
     (out / "cargo_iss_log.txt").write_text("".join(log), encoding="utf-8")
-    (HERE.parent / "host" / "demo_log.txt").write_text("".join(log), encoding="utf-8")
+    (HERE / "build" / "demo_log.txt").write_text("".join(log), encoding="utf-8")
     run_guard_regressions()
     for job in (None, ("CXAB", 2, 1, 1), ("CXAB", 2)):
         run_motion_regressions(job)

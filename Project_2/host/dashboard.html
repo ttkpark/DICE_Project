@@ -877,21 +877,12 @@ $("btnCalCopy").onclick = () => navigator.clipboard.writeText(cal.text).then(() 
 
 // ---------------- 배송 리스트 (작업 지시서) -> 보드 J 줄 ----------------
 // 여기서는 입력 형식을 검사하고 J 값으로 바꿀 뿐이다. 어디에 싣고 어떻게 재배치할지는 보드(RISC-V)가 정한다.
-const JOB_DEMO = `# CARGO FIT 배송 리스트 - 시연: 배송지 1 하차 뒤 경유지에서 P 적재 -> X 재배치
-배송지: 5
-적재 1: C X A B
-1: C
-적재 2: P
-2: X
-3: P
-4: A
-5: B
-배치:
-AAACC
-B.XCC
-B.X..
-BBXXX
-.....`;
+const JOB_DEMO = `적재: C X A B
+1: A / 픽업 P
+2: B
+3: X
+4: P
+5: C`;
 let job = null, jobSent = null, stopOf = {};
 const letters = s => (s.toUpperCase().match(/[CXABP]/g) || []).join("");
 
